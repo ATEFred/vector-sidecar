@@ -1,0 +1,12 @@
+# build artifacts
+/sidecar
+/nothink-sidecar
+*.exe
+
+# runtime data (personal! never commit)
+/memory/
+*.jsonl
+profile.json
+
+.env
+*.log

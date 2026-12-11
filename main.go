@@ -1,0 +1,606 @@
+// nothink-sidecar: a tiny reverse proxy that sits between wire-pod and the
+// gufo inference server. Two jobs, both invisible to wire-pod:
+//
+//  1. Request side: for OpenAI-style chat completions it injects
+//     chat_template_kwargs: { "enable_thinking": false }
+//     so the Qwen reasoning model answers directly without emitting a
+//     reasoning block (faster replies for the robot).
+//
+//  2. Response side: repairs LLM animation directives. wire-pod tells the
+//     model to embed commands as {{command||parameter}} and only strips
+//     them from speech when both brace pairs are literally present. The
+//     model occasionally copies wire-pod's own example wrong and emits
+//     "command||parameter}} (stray quote, missing {{) - wire-pod then
+//     speaks the tag aloud ("play animation W I pipe pipe happy"). This
+//     proxy buffers streamed content sentence-by-sentence (wire-pod itself
+//     only acts on completed sentences, so this adds no perceptible delay)
+//     and rewrites malformed tags back to the canonical form. Everything
+//     is fail-open: if anything can't be parsed it is passed through
+//     untouched.
+//
+// SSE streams stay unbuffered (FlushInterval -1 + per-event emission) so
+// wire-pod's streaming mode stays snappy.
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"regexp"
+	"strings"
+	"sync"
+
+	_ "time/tzdata" // embed IANA zoneinfo so TZ=Europe/Rome works on tzdata-less alpine
+)
+
+// forceConv enables conversation-mode note rewriting (FORCE_CONVERSATION=true).
+var forceConv bool
+
+func main() {
+	upstream := env("UPSTREAM", "http://llm-server:8080")
+	listen := env("LISTEN", ":8081")
+	forceConv = env("FORCE_CONVERSATION", "false") == "true"
+	pro.Configure()
+	mem.Load()
+	go pro.Run()
+
+	target, err := url.Parse(upstream)
+	if err != nil {
+		log.Fatalf("bad UPSTREAM %q: %v", upstream, err)
+	}
+
+	rp := httputil.NewSingleHostReverseProxy(target)
+	rp.FlushInterval = -1 // always flush: guarantees unbuffered SSE streaming
+
+	base := rp.Director
+	rp.Director = func(req *http.Request) {
+		base(req)
+		if req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/v1/chat/completions") {
+			if injectNoThink(req) != nil {
+				pro.NoteSeen()
+			}
+		}
+	}
+
+	rp.ModifyResponse = func(resp *http.Response) error {
+		if !strings.Contains(resp.Request.URL.Path, "/chat/completions") {
+			return nil
+		}
+		meta := takeMeta(resp.Request.Body)
+		ct := resp.Header.Get("Content-Type")
+		switch {
+		case strings.HasPrefix(ct, "text/event-stream"):
+			resp.Body = fixSSEBody(resp.Body, meta)
+		case strings.HasPrefix(ct, "application/json"):
+			fixJSONBody(resp, meta)
+		}
+		return nil
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	})
+	mux.HandleFunc("/memories", func(w http.ResponseWriter, r *http.Request) {
+		names, profile, pending := mem.Snapshot()
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{
+			"names": names, "profile": profile, "unconsolidated": pending,
+		})
+	})
+	mux.HandleFunc("/memories/clear", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "POST only", http.StatusMethodNotAllowed)
+			return
+		}
+		mem.Clear()
+		fmt.Fprint(w, "cleared")
+	})
+	mux.HandleFunc("/proactive/fire", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "POST only", http.StatusMethodNotAllowed)
+			return
+		}
+		if err := pro.Fire(); err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		fmt.Fprint(w, "asked")
+	})
+	mux.Handle("/", rp)
+
+	log.Printf("nothink-sidecar %s -> %s (no-think + tag repair + force_conv=%v + memory + proactive=%v)",
+		listen, upstream, forceConv, pro.enabled)
+	if addr := env("ADMIN_LISTEN", ""); addr != "" {
+		adminToken = env("ADMIN_TOKEN", "")
+		go func() {
+			log.Printf("admin console on %s (auth: %v)", addr, adminToken != "")
+			log.Fatal(http.ListenAndServe(addr, adminMux()))
+		}()
+	}
+	log.Fatal(http.ListenAndServe(listen, mux))
+}
+
+// bodyMeta links the rewritten request Body (which the ReverseProxy clone
+// shares with the original) to its per-request metadata. Bounded FIFO so
+// failed requests cannot leak.
+var bodyMeta = struct {
+	mu sync.Mutex
+	m  map[io.ReadCloser]*reqMeta
+	order []io.ReadCloser
+}{m: map[io.ReadCloser]*reqMeta{}}
+
+func putMeta(body io.ReadCloser, meta *reqMeta) {
+	bodyMeta.mu.Lock()
+	defer bodyMeta.mu.Unlock()
+	bodyMeta.m[body] = meta
+	bodyMeta.order = append(bodyMeta.order, body)
+	for len(bodyMeta.order) > 256 {
+	 oldest := bodyMeta.order[0]
+		bodyMeta.order = bodyMeta.order[1:]
+		delete(bodyMeta.m, oldest)
+	}
+}
+
+func takeMeta(body io.ReadCloser) *reqMeta {
+	bodyMeta.mu.Lock()
+	defer bodyMeta.mu.Unlock()
+	meta := bodyMeta.m[body]
+	delete(bodyMeta.m, body)
+	for i, b := range bodyMeta.order {
+		if b == body {
+			bodyMeta.order = append(bodyMeta.order[:i], bodyMeta.order[i+1:]...)
+			break
+		}
+	}
+	return meta
+}
+
+// ---------- response tag repair ----------
+
+var (
+	// A tag body "cmd||param}}" that does NOT follow a "{" (i.e. lost its
+	// opening "{{"). \b stops the command name from matching mid-word, and
+	// the single consumed leading char is re-emitted.
+	reBrokenClose = regexp.MustCompile(`(^|[^{])\b([A-Za-z][A-Za-z0-9_]*\|\|[^{}]*)\}\}`)
+	// "{{cmd||param}" written with a single closing brace.
+	reSingleClose = regexp.MustCompile(`(^|[^{])\{([A-Za-z][A-Za-z0-9_]*\|\|[^{}]*?)\}([^}]|$)`)
+)
+
+// repairTags makes directive braces well-formed without ever touching a
+// canonical {{cmd||param}} (both passes require the char before the command
+// name to not be "{").
+func repairTags(s string) string {
+	s = reSingleClose.ReplaceAllString(s, "$1{{$2}}$3")
+	s = reBrokenClose.ReplaceAllString(s, "$1{{$2}}")
+	return s
+}
+
+// lastSentenceEnd returns the byte offset just past the last sentence
+// terminator that sits outside any {{...}} block. It mirrors wire-pod's
+// findSentenceEnd separators so our chunk boundaries are ones wire-pod
+// would have honored anyway. Returns 0 when nothing is safe to emit.
+func lastSentenceEnd(s string) int {
+	seps := []string{"...", ".\"", ".", "?", "!"}
+	end, depth := 0, 0
+	for i := 0; i < len(s); i++ {
+		if strings.HasPrefix(s[i:], "{{") {
+			depth++
+			i++
+			continue
+		}
+		if strings.HasPrefix(s[i:], "}}") {
+			if depth > 0 {
+				depth--
+			}
+			i++
+			continue
+		}
+		if depth > 0 {
+			continue
+		}
+		for _, sep := range seps {
+			if strings.HasPrefix(s[i:], sep) {
+				end = i + len(sep)
+				break
+			}
+		}
+	}
+	return end
+}
+
+type sseChunk struct {
+	ID      string      `json:"id,omitempty"`
+	Object  string      `json:"object,omitempty"`
+	Created int64       `json:"created,omitempty"`
+	Model   string      `json:"model,omitempty"`
+	Choices []sseChoice `json:"choices,omitempty"`
+}
+
+type sseChoice struct {
+	Index        int       `json:"index"`
+	Delta        *sseDelta `json:"delta,omitempty"`
+	FinishReason *string   `json:"finish_reason"`
+}
+
+type sseDelta struct {
+	Content string `json:"content,omitempty"`
+}
+
+// sseState holds one stream's buffering state.
+type sseState struct {
+	tmpl        sseChunk        // id/object/created/model seen on upstream events
+	pending     string          // content held back until a sentence completes
+	passthrough bool            // stopped interpreting after an unexpected event
+	acc         strings.Builder // all raw content seen (bounded), for goodbye/NVR checks
+	closeConv   bool            // child said bye/be quiet: never re-arm the mic
+}
+
+// line processes one raw SSE line and writes whatever is ready to w.
+func (st *sseState) line(line string, w io.Writer) error {
+	trimmed := strings.TrimSpace(line)
+	if st.passthrough || trimmed == "" || !strings.HasPrefix(trimmed, "data:") {
+		_, err := io.WriteString(w, line)
+		return err
+	}
+	payload := strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))
+	if payload == "[DONE]" {
+		if err := st.finalize(w); err != nil {
+			return err
+		}
+		_, err := io.WriteString(w, line)
+		return err
+	}
+	var ev sseChunk
+	if json.Unmarshal([]byte(payload), &ev) != nil || len(ev.Choices) > 1 {
+		// Unknown shape: never risk mangling it - pass this and all
+		// remaining lines through untouched.
+		st.passthrough = true
+		if err := st.flushRaw(w); err != nil {
+			return err
+		}
+		_, err := io.WriteString(w, line)
+		return err
+	}
+	if ev.ID != "" || ev.Model != "" || ev.Object != "" {
+		st.tmpl.ID, st.tmpl.Object, st.tmpl.Created, st.tmpl.Model = ev.ID, ev.Object, ev.Created, ev.Model
+	}
+	if len(ev.Choices) == 0 || ev.Choices[0].Delta == nil || ev.Choices[0].Delta.Content == "" {
+		// role-only, finish_reason, usage, keepalives... forward as-is.
+		_, err := io.WriteString(w, line)
+		return err
+	}
+
+	st.pending += ev.Choices[0].Delta.Content
+	if st.acc.Len() < 8192 {
+		st.acc.WriteString(ev.Choices[0].Delta.Content)
+	}
+	if cut := lastSentenceEnd(st.pending); cut > 0 {
+		if err := st.emit(w, st.pending[:cut]); err != nil {
+			return err
+		}
+		st.pending = st.pending[cut:]
+	} else if len(st.pending) > 512 {
+		// Safety valve: never hold this much text waiting for punctuation.
+		if err := st.emit(w, st.pending); err != nil {
+			return err
+		}
+		st.pending = ""
+	}
+	return nil
+}
+
+// emit sends one repaired content delta synthesized from the template.
+func (st *sseState) emit(w io.Writer, text string) error {
+	out := st.tmpl
+	out.Object = firstNonEmpty(out.Object, "chat.completion.chunk")
+	out.Choices = []sseChoice{{Index: 0, Delta: &sseDelta{Content: repairTags(text)}}}
+	b, err := json.Marshal(out)
+	if err != nil {
+		_, err = io.WriteString(w, "data: "+text+"\n\n")
+		return err
+	}
+	_, err = io.WriteString(w, "data: "+string(b)+"\n\n")
+	return err
+}
+
+// finalize ends the stream: flush held content and, when FORCE_CONVERSATION
+// is on, guarantee the mic re-arm command at the very end unless the model
+// already used it or the robot is saying goodbye.
+func (st *sseState) finalize(w io.Writer) error {
+	if st.passthrough {
+		return st.flushRaw(w)
+	}
+	full := st.acc.String()
+	// The child said bye/be quiet: strip any re-arm the model emitted and never add one.
+	if st.closeConv {
+		if strings.Contains(full, "newVoiceRequest") {
+			full = stripVoiceRequest(full)
+		}
+		st.pending = stripVoiceRequest(st.pending)
+		if st.pending != "" {
+			if err := st.emit(w, st.pending); err != nil {
+				return err
+			}
+			st.pending = ""
+		}
+		return nil
+	}
+	if st.pending != "" {
+		if err := st.emit(w, st.pending); err != nil {
+			return err
+		}
+		st.pending = ""
+	}
+	if forceConv && len(full) > 0 &&
+		!strings.Contains(full, "newVoiceRequest") &&
+		!reGoodbye.MatchString(full) {
+		return st.emit(w, voiceRequestTag)
+	}
+	return nil
+}
+
+// stripVoiceRequest removes newVoiceRequest {{...}} directives from text.
+func stripVoiceRequest(s string) string {
+	re := regexp.MustCompile(`\{\{\s*newVoiceRequest[^}]*\}\}`)
+	return strings.TrimSpace(re.ReplaceAllString(s, " "))
+}
+// flushRaw emits any held content unmodified (fail-open path).
+func (st *sseState) flushRaw(w io.Writer) error {
+	if st.pending == "" {
+		return nil
+	}
+	_, err := io.WriteString(w, "data: "+st.pending+"\n\n")
+	st.pending = ""
+	return err
+}
+
+// fixSSEBody wraps an SSE stream with tag repair, emitting events as they
+// complete so streaming latency is unchanged. When meta is set, the finished
+// exchange is handed to the memory recorder.
+func fixSSEBody(src io.ReadCloser, meta *reqMeta) io.ReadCloser {
+	pr, pw := io.Pipe()
+	go func() {
+		defer src.Close()
+		defer pw.Close()
+		br := bufio.NewReader(src)
+		st := &sseState{}
+		if meta != nil {
+			st.closeConv = meta.Close
+		}
+		for {
+			line, err := br.ReadString('\n')
+			if line != "" {
+				if werr := st.line(line, pw); werr != nil {
+					return
+				}
+			}
+			if err != nil {
+				_ = st.finalize(pw)
+				if meta != nil {
+					mem.Record(meta.UserText, st.acc.String())
+				}
+				return
+			}
+		}
+	}()
+	return readCloser{Reader: pr, closeFn: pw.Close}
+}
+
+type readCloser struct {
+	io.Reader
+	closeFn func() error
+}
+
+func (r readCloser) Close() error { return r.closeFn() }
+
+// fixJSONBody repairs a non-streaming chat completion response in place.
+func fixJSONBody(resp *http.Response, meta *reqMeta) {
+	raw, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		resp.Body = io.NopCloser(bytes.NewReader(raw))
+		return
+	}
+	var body map[string]any
+	if json.Unmarshal(raw, &body) != nil {
+		resp.Body = io.NopCloser(bytes.NewReader(raw))
+		return
+	}
+	changed := false
+	botText := ""
+	if choices, ok := body["choices"].([]any); ok {
+		for _, c := range choices {
+			ch, ok := c.(map[string]any)
+			if !ok {
+				continue
+			}
+			for _, key := range []string{"message", "delta"} {
+				if m, ok := ch[key].(map[string]any); ok {
+					if s, ok := m["content"].(string); ok && s != "" {
+						if r := repairTags(s); r != s {
+							m["content"] = r
+							s = r
+							changed = true
+						}
+						if meta != nil && meta.Close {
+							// child closed the conversation: remove any re-arm, add none.
+							if t := stripVoiceRequest(s); t != s {
+								m["content"] = t
+								s = t
+								changed = true
+							}
+						} else if forceConv && key == "message" && !strings.Contains(s, "newVoiceRequest") && !reGoodbye.MatchString(s) {
+							m["content"] = s + " " + voiceRequestTag
+							changed = true
+						}
+						if key == "message" && botText == "" {
+							botText = s
+						}
+					}
+				}
+			}
+		}
+	}
+	if meta != nil && botText != "" {
+		mem.Record(meta.UserText, botText)
+	}
+	if !changed {
+		resp.Body = io.NopCloser(bytes.NewReader(raw))
+		return
+	}
+	out, err := json.Marshal(body)
+	if err != nil {
+		resp.Body = io.NopCloser(bytes.NewReader(raw))
+		return
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(out))
+	resp.ContentLength = int64(len(out))
+	resp.Header.Set("Content-Length", itoa(int64(len(out))))
+}
+
+// ---------- request injection ----------
+
+const (
+	// exact string wire-pod appends when conversation mode is disabled
+	// (chipper/pkg/wirepod/ttr/kgsim_cmds.go, CreatePrompt)
+	noteNotInConv = "NOTE: You are NOT in 'conversation' mode. Refrain from asking the user any questions and from using newVoiceRequest."
+	// replacement used when FORCE_CONVERSATION=true: the model may then
+	// end answers with {{newVoiceRequest||now}}, which wire-pod executes as
+	// AppIntent knowledge_question, re-arming the mic without a wake word.
+	noteForcedConv = "NOTE: You are in 'conversation' mode. This robot is having an ongoing conversation with the user: at the VERY END of every response, even if you did not ask a question, add {{newVoiceRequest||now}} so his microphone stays open. Asking a short friendly follow-up question is encouraged. Only when the user says goodbye, asks you to stop, or asks you to sleep, reply with a warm goodbye and do NOT use newVoiceRequest."
+	// wire-pod's native (softer) KG conversation note - upgraded too, so
+	// re-armed follow-up turns keep chaining until a natural end.
+	noteKGConv = "NOTE: You are in 'conversation' mode. If you ask the user a question near the end of your response, you MUST use newVoiceRequest. If you decide to end the conversation, you should not use it."
+)
+
+// voiceRequestTag re-arms the mic; injected by the proxy when the model
+// forgets it (see finalize / injectVoiceRequest).
+const voiceRequestTag = "{{newVoiceRequest||now}}"
+
+// reGoodbye detects responses that end a conversation - those must NOT
+// re-arm the microphone.
+var reGoodbye = regexp.MustCompile(`(?i)\b(goodbye|good\s?night|see ya|see you|that'?s all|sleep well|talk later|farewell|good\s?bye)\b`)
+
+// noteReplacements are the conversation-mode notes wire-pod emits, mapped to
+// the forced variant.
+var noteReplacements = [][2]string{
+	{noteNotInConv, noteForcedConv},
+	{noteKGConv, noteForcedConv},
+}
+
+// forceConversationNote rewrites wire-pod's "NOT in conversation mode"
+// instructions in any message content so the robot can keep its microphone
+// open after ANY LLM answer, not only the "I have a question" flow.
+// Returns true if anything changed.
+func forceConversationNote(body map[string]any) bool {
+	changed := false
+	rewrite := func(s string) (string, bool) {
+		out := s
+		for _, rep := range noteReplacements {
+			out = strings.ReplaceAll(out, rep[0], rep[1])
+		}
+		return out, out != s
+	}
+	msgs, _ := body["messages"].([]any)
+	for _, m := range msgs {
+		msg, ok := m.(map[string]any)
+		if !ok {
+			continue
+		}
+		switch c := msg["content"].(type) {
+		case string:
+			if r, ch := rewrite(c); ch {
+				msg["content"] = r
+				changed = true
+			}
+		case []any: // multimodal parts
+			for _, p := range c {
+				part, ok := p.(map[string]any)
+				if !ok {
+					continue
+				}
+				if s, ok := part["text"].(string); ok {
+					if r, ch := rewrite(s); ch {
+						part["text"] = r
+						changed = true
+					}
+				}
+			}
+		}
+	}
+	return changed
+}
+
+// injectNoThink rewrites a JSON chat-completion body, merging
+// chat_template_kwargs.enable_thinking=false while preserving any existing keys,
+// upgrading the conversation-mode note (when FORCE_CONVERSATION=true) and
+// injecting the memory notebook. Returns per-request metadata (the child's
+// last message) for the memory recorder, or nil if the body was untouched.
+// On any parse/read failure it leaves the request untouched (safe pass-through).
+func injectNoThink(req *http.Request) *reqMeta {
+	if req.Body == nil {
+		return nil
+	}
+	raw, err := io.ReadAll(req.Body)
+	_ = req.Body.Close()
+	if err != nil {
+		req.Body = io.NopCloser(bytes.NewReader(raw))
+		return nil
+	}
+	var body map[string]any
+	if json.Unmarshal(raw, &body) != nil {
+		req.Body = io.NopCloser(bytes.NewReader(raw))
+		return nil
+	}
+	userText := extractUserText(body)
+	meta := &reqMeta{UserText: userText, Close: isCloseIntent(userText)}
+	ctk, _ := body["chat_template_kwargs"].(map[string]any)
+	if ctk == nil {
+		ctk = map[string]any{}
+	}
+	ctk["enable_thinking"] = false
+	body["chat_template_kwargs"] = ctk
+	if forceConv {
+		forceConversationNote(body)
+	}
+	injectMemoryNote(body)
+
+	out, err := json.Marshal(body)
+	if err != nil {
+		req.Body = io.NopCloser(bytes.NewReader(raw))
+		return nil
+	}
+	rc := io.NopCloser(bytes.NewReader(out))
+	req.Body = rc
+	req.ContentLength = int64(len(out))
+	putMeta(rc, meta)
+	return meta
+}
+
+func firstNonEmpty(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}
+
+func itoa(n int64) string {
+	b, _ := json.Marshal(n)
+	return strings.Trim(string(b), "\"")
+}
+
+func env(k, def string) string {
+	if v := os.Getenv(k); v != "" {
+		return v
+	}
+	return def
+}
