@@ -64,6 +64,7 @@ func handleStatus(w http.ResponseWriter, _ *http.Request) {
 		"pending": pending, "last_consolidation": lastConsol,
 		"history_bytes": bytes, "history_lines": lines,
 		"proactive": pro.Status(),
+		"vision":    vis.Snapshot(),
 	})
 }
 
@@ -130,6 +131,34 @@ func handleFire(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, map[string]any{"ok": true, "msg": "question asked + ears opened"})
 }
 
+// handlePeek makes Vector take one look NOW and returns what he saw.
+func handlePeek(w http.ResponseWriter, _ *http.Request) {
+	sc, err := vis.Peek()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "scene": sc})
+}
+
+func handleGameStart(w http.ResponseWriter, _ *http.Request) {
+	if err := StartHideSeek(); err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "msg": "hide-and-seek started - he is counting"})
+}
+
+func handleGameStop(w http.ResponseWriter, _ *http.Request) {
+	StopGame()
+	writeJSON(w, map[string]any{"ok": true, "msg": "game stopped, wheels off, control released"})
+}
+
+func handleGameStatus(w http.ResponseWriter, _ *http.Request) {
+	running, status := hs.Snapshot()
+	writeJSON(w, map[string]any{"running": running, "status": status})
+}
+
 func adminMux() *http.ServeMux {
 	mux := http.NewServeMux()
 	// The page itself is public (no secrets in static HTML); it shows a token
@@ -148,6 +177,13 @@ func adminMux() *http.ServeMux {
 	mux.HandleFunc("GET /api/backup", adminGuard(handleBackup))
 	mux.HandleFunc("POST /api/restore", adminGuard(handleRestore))
 	mux.HandleFunc("POST /api/proactive-fire", adminGuard(handleFire))
+	mux.HandleFunc("GET /api/vision", adminGuard(func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, vis.Snapshot())
+	}))
+	mux.HandleFunc("POST /api/vision-peek", adminGuard(handlePeek))
+	mux.HandleFunc("GET /api/game", adminGuard(handleGameStatus))
+	mux.HandleFunc("POST /api/game/hide-seek", adminGuard(handleGameStart))
+	mux.HandleFunc("POST /api/game/stop", adminGuard(handleGameStop))
 	return mux
 }
 
@@ -232,6 +268,17 @@ const adminHTML = `<!doctype html>
  </div>
 
  <div class="card">
+  <h2>Eyes &amp; Games</h2>
+  <div class="bar">
+    <button onclick="peek()">&#128065; Take a look NOW</button>
+    <button onclick="startSeek()">&#129351; Play hide-and-seek</button>
+    <button class="bad" onclick="stopGame()">Stop game</button>
+  </div>
+  <p class="muted" id="vis">eyes: &hellip;</p>
+  <p class="muted" id="game">game: idle</p>
+ </div>
+
+ <div class="card">
   <h2>Raw transcript (his diary)</h2>
   <div class="bar" style="margin-bottom:8px">
     <button onclick="loadHist(50)">Show last 50</button>
@@ -279,9 +326,13 @@ function loadAll() {
       '<br>last consolidation: ' + esc(lc || 'never') + ' &middot; unfiled: ' + esc(s.pending);
     var p = s.proactive || {};
     document.getElementById('pro').textContent =
-      (p.enabled ? 'active' : 'muted') + ' &middot; window ' + (p.window || '?') +
-      ' &middot; last asked: ' + (p.last_fire ? new Date(p.last_fire).toLocaleTimeString() : 'never') +
-      ' &middot; today ' + (p.day_count || 0) + '/' + (p.max_per_day || 0);
+      (p.enabled ? 'active' : 'muted') + ' · window ' + (p.window || '?') +
+      ' · last asked: ' + (p.last_fire ? new Date(p.last_fire).toLocaleTimeString() : 'never') +
+      ' · today ' + (p.day_count || 0) + '/' + (p.max_per_day || 0);
+    var v = s.vision || {};
+    document.getElementById('vis').textContent =
+      'eyes: ' + (v.enabled ? 'on' : 'off (set VISION=true)') +
+      (v.last && v.last.summary ? ' · last glance: ' + v.last.summary : ' · no glance yet');
     sectionDefs = s.sections || [];
     document.getElementById('dot').style.background = '#6cc070';
     return req('/api/memories');
@@ -335,6 +386,36 @@ function fire() {
     .then(function () { toast('done - he asked and opened his ears'); })
     .catch(function (e) { toast('fire failed: ' + e.message, 1); });
 }
+function peek() {
+  toast('taking a look...');
+  req('/api/vision-peek', { method: 'POST' })
+    .then(function (r) {
+      toast('he sees: ' + (r.scene.summary || '(nothing understood)'));
+      return req('/api/vision');
+    })
+    .then(function (v) {
+      document.getElementById('vis').textContent = 'eyes: ' + (v.enabled ? 'on' : 'off') +
+        (v.last && v.last.summary ? ' · last glance: ' + v.last.summary : '');
+    })
+    .catch(function (e) { toast('peek failed: ' + e.message, 1); });
+}
+function startSeek() {
+  if (!confirm('Start hide-and-seek? He will take control, count, and roam slowly while searching.')) return;
+  req('/api/game/hide-seek', { method: 'POST' })
+    .then(function () { toast('hide-and-seek started - he is counting to fifteen'); pollGame(); })
+    .catch(function (e) { toast('game failed: ' + e.message, 1); });
+}
+function stopGame() {
+  req('/api/game/stop', { method: 'POST' })
+    .then(function (r) { toast(r.msg); pollGame(); })
+    .catch(function (e) { toast('stop failed: ' + e.message, 1); });
+}
+function pollGame() {
+  req('/api/game').then(function (g) {
+    document.getElementById('game').textContent = 'game: ' + (g.running ? g.status : 'idle');
+  }).catch(function () {});
+}
+setInterval(pollGame, 8000);
 function clearHist() {
   if (!confirm('Wipe the raw transcript? The notebook (what he "knows") is kept.')) return;
   req('/api/clear-history', { method: 'POST' })

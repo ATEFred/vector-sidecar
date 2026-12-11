@@ -48,8 +48,10 @@ func main() {
 	listen := env("LISTEN", ":8081")
 	forceConv = env("FORCE_CONVERSATION", "false") == "true"
 	pro.Configure()
+	vis.Configure()
 	mem.Load()
 	go pro.Run()
+	go vis.Run()
 
 	target, err := url.Parse(upstream)
 	if err != nil {
@@ -573,6 +575,7 @@ func injectNoThink(req *http.Request) *reqMeta {
 		forceConversationNote(body)
 	}
 	injectMemoryNote(body)
+	injectVisionNote(body)
 
 	out, err := json.Marshal(body)
 	if err != nil {
