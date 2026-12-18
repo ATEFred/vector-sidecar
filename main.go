@@ -26,6 +26,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -36,12 +37,16 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 
 	_ "time/tzdata" // embed IANA zoneinfo so TZ=Europe/Rome works on tzdata-less alpine
 )
 
 // forceConv enables conversation-mode note rewriting (FORCE_CONVERSATION=true).
 var forceConv bool
+
+// retryHTTP re-issues a request whose stream died before first speech.
+var retryHTTP = &http.Client{Timeout: 90 * time.Second}
 
 func main() {
 	upstream := env("UPSTREAM", "http://llm-server:8080")
@@ -76,12 +81,25 @@ func main() {
 			return nil
 		}
 		meta := takeMeta(resp.Request.Body)
+		replay := func() (*http.Response, error) {
+			if meta == nil || len(meta.retryBody) == 0 {
+				return nil, fmt.Errorf("no retry body")
+			}
+			r2, err := http.NewRequest(http.MethodPost,
+				target.JoinPath(resp.Request.URL.Path).String(),
+				bytes.NewReader(meta.retryBody))
+			if err != nil {
+				return nil, err
+			}
+			r2.Header.Set("Content-Type", "application/json")
+			return retryHTTP.Do(r2)
+		}
 		ct := resp.Header.Get("Content-Type")
 		switch {
 		case strings.HasPrefix(ct, "text/event-stream"):
-			resp.Body = fixSSEBody(resp.Body, meta)
+			resp.Body = fixSSEBodyRetry(resp.Body, meta, replay)
 		case strings.HasPrefix(ct, "application/json"):
-			fixJSONBody(resp, meta)
+			fixJSONBodyRetry(resp, meta, replay)
 		}
 		return nil
 	}
@@ -251,19 +269,21 @@ type sseState struct {
 }
 
 // line processes one raw SSE line and writes whatever is ready to w.
-func (st *sseState) line(line string, w io.Writer) error {
+// It returns done=true when the [DONE] marker was seen (without writing
+// it, so the caller can retry upstream before closing).
+func (st *sseState) line(line string, w io.Writer) (bool, error) {
 	trimmed := strings.TrimSpace(line)
 	if st.passthrough || trimmed == "" || !strings.HasPrefix(trimmed, "data:") {
 		_, err := io.WriteString(w, line)
-		return err
+		return false, err
 	}
 	payload := strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))
 	if payload == "[DONE]" {
-		if err := st.finalize(w); err != nil {
-			return err
+		if st.passthrough {
+			_, err := io.WriteString(w, line)
+			return true, err
 		}
-		_, err := io.WriteString(w, line)
-		return err
+		return true, nil
 	}
 	var ev sseChunk
 	if json.Unmarshal([]byte(payload), &ev) != nil || len(ev.Choices) > 1 {
@@ -271,10 +291,10 @@ func (st *sseState) line(line string, w io.Writer) error {
 		// remaining lines through untouched.
 		st.passthrough = true
 		if err := st.flushRaw(w); err != nil {
-			return err
+			return false, err
 		}
 		_, err := io.WriteString(w, line)
-		return err
+		return false, err
 	}
 	if ev.ID != "" || ev.Model != "" || ev.Object != "" {
 		st.tmpl.ID, st.tmpl.Object, st.tmpl.Created, st.tmpl.Model = ev.ID, ev.Object, ev.Created, ev.Model
@@ -282,7 +302,7 @@ func (st *sseState) line(line string, w io.Writer) error {
 	if len(ev.Choices) == 0 || ev.Choices[0].Delta == nil || ev.Choices[0].Delta.Content == "" {
 		// role-only, finish_reason, usage, keepalives... forward as-is.
 		_, err := io.WriteString(w, line)
-		return err
+		return false, err
 	}
 
 	st.pending += ev.Choices[0].Delta.Content
@@ -291,17 +311,17 @@ func (st *sseState) line(line string, w io.Writer) error {
 	}
 	if cut := lastSentenceEnd(st.pending); cut > 0 {
 		if err := st.emit(w, st.pending[:cut]); err != nil {
-			return err
+			return false, err
 		}
 		st.pending = st.pending[cut:]
 	} else if len(st.pending) > 512 {
 		// Safety valve: never hold this much text waiting for punctuation.
 		if err := st.emit(w, st.pending); err != nil {
-			return err
+			return false, err
 		}
 		st.pending = ""
 	}
-	return nil
+	return false, nil
 }
 
 // emit sends one repaired content delta synthesized from the template.
@@ -402,39 +422,82 @@ func (st *sseState) flushRaw(w io.Writer) error {
 
 // fixSSEBody wraps an SSE stream with tag repair, emitting events as they
 // complete so streaming latency is unchanged. When meta is set, the finished
-// exchange is handed to the memory recorder.
+// exchange is handed to the memory recorder (what was SPOKEN, post filters).
 func fixSSEBody(src io.ReadCloser, meta *reqMeta) io.ReadCloser {
+	return fixSSEBodyRetry(src, meta, nil)
+}
+
+// fixSSEBodyRetry additionally accepts a way to re-issue the upstream
+// request. Upstream occasionally dies mid-generation (observed live: reply
+// ends inside an opening tag, "It{{think…"). If that happens BEFORE the
+// child has heard a single word, we silently retry once - the sentence gate
+// means nothing was spoken yet, so the retry costs nothing. Once any word
+// is out, retrying is forbidden: a second voice would be worse than one cut.
+func fixSSEBodyRetry(src io.ReadCloser, meta *reqMeta, replay func() (*http.Response, error)) io.ReadCloser {
 	pr, pw := io.Pipe()
 	go func() {
-		defer src.Close()
 		defer pw.Close()
-		br := bufio.NewReader(src)
-		st := &sseState{}
-		if meta != nil {
-			st.closeConv = meta.Close
-			st.noGetImage = meta.NoGetImage
-		}
-		for {
-			line, err := br.ReadString('\n')
-			if line != "" {
-				if werr := st.line(line, pw); werr != nil {
-					return
+		body := src
+		for attempt := 0; ; attempt++ {
+			st := &sseState{}
+			if meta != nil {
+				st.closeConv = meta.Close
+				st.noGetImage = meta.NoGetImage
+			}
+			done, readErr, writeErr := pumpStream(body, st, pw)
+			_ = body.Close()
+			if writeErr != nil {
+				return // client hung up: nothing left to do
+			}
+			dangling := strings.Contains(st.pending, "{{") && !strings.Contains(st.pending, "}}")
+			if attempt == 0 && replay != nil && !st.spoke && !st.passthrough &&
+				(readErr != nil || dangling) {
+				if r2, err := replay(); err == nil && r2 != nil && r2.StatusCode == http.StatusOK {
+					log.Printf("sidecar: upstream stream died before first word - retrying once")
+					body = r2.Body
+					continue
 				}
 			}
-			if err != nil {
-				_ = st.finalize(pw)
-				if meta != nil {
-					rec := st.out.String()
-					if st.passthrough && rec == "" {
-						rec = st.acc.String()
-					}
-					mem.Record(meta.UserText, rec)
-				}
-				return
+			_ = st.finalize(pw)
+			if done && !st.passthrough {
+				_, _ = pw.Write([]byte("data: [DONE]\n\n"))
 			}
+			if meta != nil {
+				rec := st.out.String()
+				if st.passthrough && rec == "" {
+					rec = st.acc.String()
+				}
+				mem.Record(meta.UserText, rec)
+			}
+			return
 		}
 	}()
 	return readCloser{Reader: pr, closeFn: pw.Close}
+}
+
+// pumpStream feeds raw SSE lines through st until [DONE] or EOF. The
+// [DONE] marker itself is not written when seen via the parser - the
+// caller emits it after finalize so a retry can suppress it.
+func pumpStream(src io.Reader, st *sseState, w io.Writer) (done bool, readErr, writeErr error) {
+	br := bufio.NewReader(src)
+	for {
+		line, err := br.ReadString('\n')
+		if line != "" {
+			d, werr := st.line(line, w)
+			if werr != nil {
+				return d, nil, werr
+			}
+			if d {
+				return true, nil, nil
+			}
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return done, nil, nil
+			}
+			return done, err, nil
+		}
+	}
 }
 
 type readCloser struct {
@@ -446,8 +509,19 @@ func (r readCloser) Close() error { return r.closeFn() }
 
 // fixJSONBody repairs a non-streaming chat completion response in place.
 func fixJSONBody(resp *http.Response, meta *reqMeta) {
+	fixJSONBodyRetry(resp, meta, nil)
+}
+
+func fixJSONBodyRetry(resp *http.Response, meta *reqMeta, replay func() (*http.Response, error)) {
 	raw, err := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
+	if err != nil && replay != nil {
+		// truncated read: one silent re-issue
+		if r2, err2 := replay(); err2 == nil && r2 != nil && r2.StatusCode == http.StatusOK {
+			raw, err = io.ReadAll(r2.Body)
+			_ = r2.Body.Close()
+		}
+	}
 	if err != nil {
 		resp.Body = io.NopCloser(bytes.NewReader(raw))
 		return
@@ -645,6 +719,7 @@ func injectNoThink(req *http.Request) *reqMeta {
 		req.Body = io.NopCloser(bytes.NewReader(raw))
 		return nil
 	}
+	meta.retryBody = out
 	rc := io.NopCloser(bytes.NewReader(out))
 	req.Body = rc
 	req.ContentLength = int64(len(out))

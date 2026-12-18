@@ -118,6 +118,9 @@ type reqMeta struct {
 	// sidecar peek just answered: the theatrical {{getImage}} command
 	// (3-2-1 countdown + shutter) is stripped from the reply.
 	NoGetImage bool
+	// retryBody keeps the rewritten request so the stream can be silently
+	// re-issued if upstream dies before the child hears a single word.
+	retryBody []byte
 }
 
 // reUserStop detects the child trying to end or mute the conversation.
