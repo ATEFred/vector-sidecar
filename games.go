@@ -63,6 +63,7 @@ func StartHideSeek() error {
 	hs.abort = make(chan struct{})
 	hs.status = "counting"
 	hs.mu.Unlock()
+	log.Printf("hide-seek: START requested")
 
 	go runHideSeek(esn)
 	return nil
@@ -129,13 +130,16 @@ func parseHideSight(txt string) hideSight {
 }
 
 func peekForChild() hideSight {
+	sight := hideSight{}
 	frame, err := vis.peekFrame()
 	if err != nil {
-		return hideSight{}
+		log.Printf("hide-seek: peek failed: %v", err)
+		return sight
 	}
 	txt, err := vis.askVLM(frame, hidePrompt)
 	if err != nil {
-		return hideSight{}
+		log.Printf("hide-seek: VLM failed: %v", err)
+		return sight
 	}
 	s := parseHideSight(txt)
 	// Keep the conversation caption CURRENT during the game, otherwise a
@@ -154,6 +158,7 @@ func peekForChild() hideSight {
 
 // sayHolding speaks while the caller already holds behavior control.
 func sayHolding(esn, text string) {
+	log.Printf("hide-seek: saying %q", truncateStr(text, 70))
 	base := env("WIREPOD_URL", "http://wire-pod:8080")
 	u := base + "/api-sdk/say_text?serial=" + url.QueryEscape(esn) + "&text=" + url.QueryEscape(text)
 	resp, err := proClient.Get(u)
@@ -192,8 +197,10 @@ func runHideSeek(esn string) {
 	}
 	if err != nil {
 		hs.setStatus("error: could not take control: " + err.Error())
+		log.Printf("hide-seek: took 5 tries, could not get control: %v", err)
 		return
 	}
+	log.Printf("hide-seek: behavior control acquired")
 
 	names := mem.Names()
 	who := "my friend"
@@ -201,6 +208,10 @@ func runHideSeek(esn string) {
 		who = names[0]
 	}
 
+	// Proven speech recipe from the proactive loop: wake first, then say -
+	// SayText can otherwise be silently swallowed.
+	_ = wake(esn, base)
+	time.Sleep(800 * time.Millisecond)
 	sayHolding(esn, "Hide and seek! Okay "+who+", cover your eyes. I am counting!")
 	// counting window so she can hide
 	for i := 1; i <= 5 && !hs.aborted(); i++ {
