@@ -244,6 +244,7 @@ type sseState struct {
 	passthrough bool            // stopped interpreting after an unexpected event
 	acc         strings.Builder // all raw content seen (bounded), for goodbye/NVR checks
 	closeConv   bool            // child said bye/be quiet: never re-arm the mic
+	noGetImage  bool            // answered look question: strip the photo-command ceremony
 	gate        metaGate        // drops model inner-monologue leaks from speech
 	spoke       bool            // any real (non-tag) content emitted
 	out         strings.Builder // exactly what the robot was told to say
@@ -304,11 +305,17 @@ func (st *sseState) line(line string, w io.Writer) error {
 }
 
 // emit sends one repaired content delta synthesized from the template.
-// Inner-monologue leaks are screened here - the single choke point every
-// spoken word passes through. Pure command-tag emissions (ours and the
-// model's) bypass the gate and the diary; mixed text chunks go through the
-// gate (which itself never touches text containing "{{").
+// Inner-monologue leaks and (for answered look-questions) the theatrical
+// getImage command are screened here - the single choke point every spoken
+// word passes through. Pure command-tag emissions bypass the gate/diary.
 func (st *sseState) emit(w io.Writer, text string) error {
+	text = repairTags(text)
+	if st.noGetImage {
+		text = strings.TrimSpace(reGetImageTag.ReplaceAllString(text, " "))
+		if text == "" {
+			return nil // the stripped command is spoken by our fresh caption instead
+		}
+	}
 	if !rePureTag.MatchString(text) {
 		text = st.gate.filter(text)
 		if strings.TrimSpace(text) == "" {
@@ -319,7 +326,7 @@ func (st *sseState) emit(w io.Writer, text string) error {
 	}
 	out := st.tmpl
 	out.Object = firstNonEmpty(out.Object, "chat.completion.chunk")
-	out.Choices = []sseChoice{{Index: 0, Delta: &sseDelta{Content: repairTags(text)}}}
+	out.Choices = []sseChoice{{Index: 0, Delta: &sseDelta{Content: text}}}
 	b, err := json.Marshal(out)
 	if err != nil {
 		_, err = io.WriteString(w, "data: "+text+"\n\n")
@@ -364,6 +371,12 @@ func (st *sseState) finalize(w io.Writer) error {
 			return err
 		}
 	}
+	// Look question whose answer was only the stripped photo command.
+	if st.noGetImage && !st.spoke && strings.Contains(full, "getImage") {
+		if err := st.emit(w, imageShyLine); err != nil {
+			return err
+		}
+	}
 	if forceConv && len(full) > 0 &&
 		!strings.Contains(full, "newVoiceRequest") &&
 		!reGoodbye.MatchString(full) {
@@ -399,6 +412,7 @@ func fixSSEBody(src io.ReadCloser, meta *reqMeta) io.ReadCloser {
 		st := &sseState{}
 		if meta != nil {
 			st.closeConv = meta.Close
+			st.noGetImage = meta.NoGetImage
 		}
 		for {
 			line, err := br.ReadString('\n')
@@ -463,6 +477,16 @@ func fixJSONBody(resp *http.Response, meta *reqMeta) {
 							m["content"] = r
 							s = r
 							changed = true
+						}
+						if meta != nil && meta.NoGetImage {
+							if t := reGetImageTag.ReplaceAllString(s, " "); t != s {
+								s = strings.TrimSpace(t)
+								if s == "" {
+									s = imageShyLine
+								}
+								m["content"] = s
+								changed = true
+							}
 						}
 						if meta != nil && meta.Close {
 							// child closed the conversation: remove any re-arm, add none.
@@ -595,7 +619,14 @@ func injectNoThink(req *http.Request) *reqMeta {
 		return nil
 	}
 	userText := extractUserText(body)
-	meta := &reqMeta{UserText: userText, Close: isCloseIntent(userText)}
+	// "What do you see?" -> take a silent glance NOW so the model answers
+	// from a fresh caption instead of firing the countdown getImage command.
+	lookIntent := reLookIntent.MatchString(userText)
+	if lookIntent {
+		vis.PeekForQuestion()
+	}
+	meta := &reqMeta{UserText: userText, Close: isCloseIntent(userText),
+		NoGetImage: lookIntent && vis.Block() != ""}
 	ctk, _ := body["chat_template_kwargs"].(map[string]any)
 	if ctk == nil {
 		ctk = map[string]any{}

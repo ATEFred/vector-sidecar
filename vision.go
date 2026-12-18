@@ -309,6 +309,44 @@ func (v *vision) Snapshot() map[string]any {
 	return map[string]any{"enabled": v.enabled, "last": last, "peeking": v.peeking}
 }
 
+// PeekForQuestion takes a synchronous silent glance when the child asks
+// about what Vector can see. wire-pod's stock prompt pushes models to fire
+// the getImage command (3-2-1 countdown + shutter) for exactly these
+// questions; a fresh caption in the prompt makes that unnecessary.
+func (v *vision) PeekForQuestion() {
+	if !v.enabled {
+		return
+	}
+	v.mu.Lock()
+	fresh := time.Since(v.last.At) < 60*time.Second
+	v.mu.Unlock()
+	if fresh {
+		return
+	}
+	if _, err := v.Peek(); err != nil {
+		log.Printf("vision: question peek failed (%v)", err)
+	}
+}
+
+// reLookIntent: child asks Vector to look / describe the present moment.
+// Deliberately does NOT match photo requests ("take a picture") - those
+// keep the flash-and-shutter ceremony, it is what was asked for.
+var reLookIntent = regexp.MustCompile(`(?i)\b(` +
+	`what (do|can|are) (you|u) (see|looking at)|` +
+	`what('s| is|')? (in front|behind|beside)( you| of you)?|` +
+	`do you see (this|that|me|it)|can you see (this|me|it)|` +
+	`look at (this|me|what)|see this|` +
+	`what am i (holding|doing|wearing|making|showing|building)|` +
+	`describe (what you see|this|it|my))\b`)
+
+// reGetImageTag matches the wire-pod photo command (always intact at this
+// stage: sentence cutting respects {{ }} depth).
+var reGetImageTag = regexp.MustCompile(`(?s)\{\{\s*getImage[^}]*\}\}`)
+
+// imageShyLine is spoken if a look question collapsed to a bare stripped
+// getImage command (pathological, but never answer her with silence).
+const imageShyLine = "Hmm, my camera feels a little shy right now, ask me in a bit!"
+
 // ---------- conversation injection ----------
 
 // visionBlock renders the fresh-scene note; empty when stale/off.
@@ -320,7 +358,9 @@ func (v *vision) Block() string {
 	}
 	age := time.Since(v.last.At).Round(time.Second)
 	return "\n\n<what_you_just_saw>\n" + v.last.Summary +
-		"\n(your glance " + age.String() + " ago; refer to it naturally ONLY if relevant, never mention that you looked)\n" +
+		"\n(your glance " + age.String() +
+		" ago; if she asks what you see, ANSWER FROM THIS and do NOT use the getImage command; " +
+		"use getImage only when she explicitly asks for a photo; refer to the scene naturally, never mention that you looked)\n" +
 		"</what_you_just_saw>"
 }
 

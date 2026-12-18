@@ -114,6 +114,10 @@ type reqMeta struct {
 	// Close is true when the CHILD ended the conversation ("bye bye", "be
 	// quiet"): the sidecar then strips/omits any mic re-arm so he can hush.
 	Close bool
+	// NoGetImage is true for "what do you see" questions that a silent
+	// sidecar peek just answered: the theatrical {{getImage}} command
+	// (3-2-1 countdown + shutter) is stripped from the reply.
+	NoGetImage bool
 }
 
 // reUserStop detects the child trying to end or mute the conversation.
