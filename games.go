@@ -156,10 +156,18 @@ func peekForChild() hideSight {
 	return s
 }
 
-// sayHolding speaks while the caller already holds behavior control.
+// sayHolding speaks while holding behavior control. Control is RE-ASSUMED
+// before every line: wire-pod's own KGSim grabs+releases control for its
+// replies (and for the no-audio intent whenever a wake window expires
+// without speech - constant during a game), which silently voids our hold
+// and makes SayText disappear. Re-assuming is cheap and idempotent; a
+// one-shot hold at game start cannot be trusted.
 func sayHolding(esn, text string) {
 	log.Printf("hide-seek: saying %q", truncateStr(text, 70))
 	base := env("WIREPOD_URL", "http://wire-pod:8080")
+	if err := behaviorControl(esn, base); err != nil {
+		log.Printf("hide-seek: re-assume control failed: %v", err)
+	}
 	u := base + "/api-sdk/say_text?serial=" + url.QueryEscape(esn) + "&text=" + url.QueryEscape(text)
 	resp, err := proClient.Get(u)
 	if err == nil {
@@ -211,7 +219,7 @@ func runHideSeek(esn string) {
 	// Proven speech recipe from the proactive loop: wake first, then say -
 	// SayText can otherwise be silently swallowed.
 	_ = wake(esn, base)
-	time.Sleep(800 * time.Millisecond)
+	time.Sleep(2 * time.Second) // fire()'s proven gap; 800ms collided with the wake window
 	sayHolding(esn, "Hide and seek! Okay "+who+", cover your eyes. I am counting!")
 	// counting window so she can hide
 	for i := 1; i <= 5 && !hs.aborted(); i++ {
