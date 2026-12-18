@@ -85,6 +85,25 @@ func TestBareGetImageGetsShyLine(t *testing.T) {
 	}
 }
 
+func TestParseHideSight(t *testing.T) {
+	// the live failure: an adult should NEVER count as a found child
+	s := parseHideSight(`{"sees":"a grown-up man holding a controller","child":false,"adult":true,"side":"center"}`)
+	if s.Child || !s.Adult {
+		t.Errorf("adult misclassified: %+v", s)
+	}
+	s = parseHideSight(`{"sees":"a small girl behind the sofa","child":true,"adult":false,"side":"left"}`)
+	if !s.Child || s.Side != "left" {
+		t.Errorf("child misclassified: %+v", s)
+	}
+	s = parseHideSight(`prose noise {"sees":"empty room","child":false,"adult":false,"side":"center"} more prose`)
+	if s.Child || s.Sees != "empty room" {
+		t.Errorf("embedded JSON not parsed: %+v", s)
+	}
+	if s = parseHideSight("total garbage"); s.Child {
+		t.Error("garbage must yield zero-sight")
+	}
+}
+
 func TestVisionBlockCountersGetImage(t *testing.T) {
 	old := vis
 	defer func() { vis = old }()

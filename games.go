@@ -99,13 +99,33 @@ func (g *hideSeek) aborted() bool {
 	}
 }
 
-const hidePrompt = `Vector plays hide-and-seek; this is his low floor camera.
-Answer ONLY this JSON: {"visible":true|false,"side":"left|center|right"}
-visible=true only if a real child is visible. If no child, side=center.`
+// hidePrompt deliberately asks the model to DESCRIBE FIRST (a bare
+// "is a child there?" question biases VLMs toward yes - it found a child
+// "behind a giant person holding the controller" live, where the child was
+// the controller-holding adult). Child vs adult is separated so grown-ups
+// get teased instead of hugged.
+const hidePrompt = `Vector the robot plays hide-and-seek and searches for a small CHILD. This is his low floor camera.
+Look carefully, then answer ONLY this JSON:
+{"sees":"who or what you actually see, few words","child":true|false,"adult":true|false,"side":"left|center|right"}
+Rules:
+- child=true ONLY if a small human kid is clearly visible (face, head or torso). 
+- A grown-up, a toy, a picture of a kid, or an empty room => child=false.
+- Most frames have NO child in them. If you are not sure, child=false.
+- side is where the CHILD is; if no child, side=center.`
 
 type hideSight struct {
-	Visible bool   `json:"visible"`
-	Side    string `json:"side"`
+	Sees  string `json:"sees"`
+	Child bool   `json:"child"`
+	Adult bool   `json:"adult"`
+	Side  string `json:"side"`
+}
+
+func parseHideSight(txt string) hideSight {
+	var s hideSight
+	if m := reBrace.FindString(txt); m != "" {
+		_ = json.Unmarshal([]byte(m), &s)
+	}
+	return s
 }
 
 func peekForChild() hideSight {
@@ -117,10 +137,18 @@ func peekForChild() hideSight {
 	if err != nil {
 		return hideSight{}
 	}
-	var s hideSight
-	if m := reBrace.FindString(txt); m != "" {
-		_ = json.Unmarshal([]byte(m), &s)
+	s := parseHideSight(txt)
+	// Keep the conversation caption CURRENT during the game, otherwise a
+	// pre-game glance ("a giant person holding a controller") is what he
+	// quotes back minutes later, mid-search.
+	if s.Sees != "" {
+		vis.mu.Lock()
+		vis.last = scene{At: time.Now(), Child: s.Child, Adult: s.Adult,
+			Activity: s.Sees, Summary: "Right now I see: " + s.Sees}
+		vis.lastPeek = time.Now()
+		vis.mu.Unlock()
 	}
+	log.Printf("hide-seek: sees=%q child=%v adult=%v side=%s", s.Sees, s.Child, s.Adult, s.Side)
 	return s
 }
 
@@ -181,6 +209,7 @@ func runHideSeek(esn string) {
 	sayHolding(esn, "Ready or not, here comes Vector!")
 
 	maxScans := atoiDefault(env("GAME_MAX_SCANS", "6"), 6)
+	turnMs := atoiDefault(env("GAME_TURN_MS", "1300"), 1300) // 700 was far under 90 degrees
 	deadline := time.Now().Add(time.Duration(atoiDefault(env("GAME_MAX_SECONDS", "240"), 240)) * time.Second)
 	for scan := 1; scan <= maxScans; scan++ {
 		if hs.aborted() {
@@ -192,12 +221,13 @@ func runHideSeek(esn string) {
 			return
 		}
 		hs.setStatus(fmt.Sprintf("searching (round %d)", scan))
+	tallOneTeased := false
 
 		// full circle: 4 look directions
 		found := false
 		for look := 0; look < 4 && !hs.aborted(); look++ {
 			sight := peekForChild()
-			if sight.Visible {
+			if sight.Child {
 				// face her, then creep closer
 				if sight.Side == "left" {
 					burst(esn, -50, 50, 500*time.Millisecond)
@@ -205,12 +235,16 @@ func runHideSeek(esn string) {
 					burst(esn, 50, -50, 500*time.Millisecond)
 				}
 				burst(esn, 90, 90, 700*time.Millisecond) // gentle approach
-				if peekForChild().Visible {
+				if peekForChild().Child {
 					found = true
 					break
 				}
+			} else if sight.Adult && !tallOneTeased {
+				// grown-ups watching are NOT the hider: make it funny, once
+				tallOneTeased = true
+				sayHolding(esn, "I see you, tall one! But I am looking for the little one!")
 			}
-			turnInPlace(esn, 700) // ~90 degrees
+			turnInPlace(esn, turnMs) // ~90 degrees, tune via GAME_TURN_MS
 		}
 
 		if found {

@@ -51,8 +51,8 @@ func burst(esn string, lw, rw int, d time.Duration) {
 	time.Sleep(200 * time.Millisecond) // settle
 }
 
-// turnInPlace rotates gently; ~90 degrees empirically (re-tune on the real robot).
-func turnInPlace(esn string, ms int) { burst(esn, 70, -70, time.Duration(ms)*time.Millisecond) }
+// turnInPlace rotates; duration is calibrated on the real robot (GAME_TURN_MS).
+func turnInPlace(esn string, ms int) { burst(esn, 90, -90, time.Duration(ms)*time.Millisecond) }
 
 // robotSay takes behavior control, speaks, releases - the sequence proven
 // necessary on 2.0.1 (SDK speech is ignored without control).

@@ -85,17 +85,37 @@ func (v *vision) peekFrame() ([]byte, error) {
 	buf := make([]byte, 0, 256*1024)
 	chunk := make([]byte, 8192)
 	deadline := time.Now().Add(15 * time.Second)
+	var first []byte
 	for len(buf) < 900*1024 && time.Now().Before(deadline) {
 		n, rerr := resp.Body.Read(chunk)
 		if n > 0 {
 			buf = append(buf, chunk[:n]...)
-			if jpg := firstJPEG(buf); jpg != nil {
-				return downscale(jpg), nil
+			for {
+				jpg := firstJPEG(buf)
+				if jpg == nil {
+					break
+				}
+				buf = buf[bytes.Index(buf, jpg)+len(jpg):]
+				if first == nil {
+					first = jpg
+					// one more frame proves the feed is LIVE, not a cached
+					// still the robot handed us at subscribe time
+					deadline = time.Now().Add(3500 * time.Millisecond)
+					continue
+				}
+				if bytes.Equal(first, jpg) {
+					return nil, fmt.Errorf("camera stream stalled (same frame twice) - not trusting a stale image")
+				}
+				return downscale(jpg), nil // the fresher second frame
 			}
 		}
 		if rerr != nil {
 			break
 		}
+	}
+	if first != nil {
+		// only one frame in the window: slow feed, fail-open with it
+		return downscale(first), nil
 	}
 	return nil, fmt.Errorf("no complete frame in stream (robot asleep or camera busy)")
 }
@@ -353,7 +373,7 @@ const imageShyLine = "Hmm, my camera feels a little shy right now, ask me in a b
 func (v *vision) Block() string {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	if v.last.Summary == "" || time.Since(v.last.At) > 5*time.Minute {
+	if v.last.Summary == "" || time.Since(v.last.At) > 2*time.Minute {
 		return ""
 	}
 	age := time.Since(v.last.At).Round(time.Second)
