@@ -27,6 +27,13 @@ unmodified** — every extension lives here.
 - Repairs broken wire-pod command tags in the SSE stream (models sometimes
   emit `cmd||param}}` without the opening `{{`), sentence-gated so streaming
   latency is untouched. Fail-open: anything unexpected passes through raw.
+- **Inner-monologue leak filter**: some reasoning models occasionally write
+  their chain-of-thought straight into the answer ("The user did not provide
+  any input. I should respond…") *even with thinking disabled* — and it gets
+  spoken to the child. The filter drops up to five leading meta-narration
+  sentences at the single emit choke point (persona speech can never match
+  its deliberately narrow patterns); a fully-meta answer is replaced with an
+  in-character "say that again", and the diary records only what was spoken.
 
 ### 2. Conversation chaining (the magic)
 wire-pod's prompt normally tells the model *"you are NOT in conversation

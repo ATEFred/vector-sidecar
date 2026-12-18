@@ -244,6 +244,9 @@ type sseState struct {
 	passthrough bool            // stopped interpreting after an unexpected event
 	acc         strings.Builder // all raw content seen (bounded), for goodbye/NVR checks
 	closeConv   bool            // child said bye/be quiet: never re-arm the mic
+	gate        metaGate        // drops model inner-monologue leaks from speech
+	spoke       bool            // any real (non-tag) content emitted
+	out         strings.Builder // exactly what the robot was told to say
 }
 
 // line processes one raw SSE line and writes whatever is ready to w.
@@ -301,7 +304,19 @@ func (st *sseState) line(line string, w io.Writer) error {
 }
 
 // emit sends one repaired content delta synthesized from the template.
+// Inner-monologue leaks are screened here - the single choke point every
+// spoken word passes through. Pure command-tag emissions (ours and the
+// model's) bypass the gate and the diary; mixed text chunks go through the
+// gate (which itself never touches text containing "{{").
 func (st *sseState) emit(w io.Writer, text string) error {
+	if !rePureTag.MatchString(text) {
+		text = st.gate.filter(text)
+		if strings.TrimSpace(text) == "" {
+			return nil // whole chunk was dropped narration
+		}
+		st.spoke = true
+		st.out.WriteString(text)
+	}
 	out := st.tmpl
 	out.Object = firstNonEmpty(out.Object, "chat.completion.chunk")
 	out.Choices = []sseChoice{{Index: 0, Delta: &sseDelta{Content: repairTags(text)}}}
@@ -341,6 +356,13 @@ func (st *sseState) finalize(w io.Writer) error {
 			return err
 		}
 		st.pending = ""
+	}
+	// The entire answer was leaked inner monologue: say something honest
+	// instead of silence.
+	if st.gate.dropped && !st.spoke {
+		if err := st.emit(w, metaFallback); err != nil {
+			return err
+		}
 	}
 	if forceConv && len(full) > 0 &&
 		!strings.Contains(full, "newVoiceRequest") &&
@@ -388,7 +410,11 @@ func fixSSEBody(src io.ReadCloser, meta *reqMeta) io.ReadCloser {
 			if err != nil {
 				_ = st.finalize(pw)
 				if meta != nil {
-					mem.Record(meta.UserText, st.acc.String())
+					rec := st.out.String()
+					if st.passthrough && rec == "" {
+						rec = st.acc.String()
+					}
+					mem.Record(meta.UserText, rec)
 				}
 				return
 			}
@@ -428,6 +454,11 @@ func fixJSONBody(resp *http.Response, meta *reqMeta) {
 			for _, key := range []string{"message", "delta"} {
 				if m, ok := ch[key].(map[string]any); ok {
 					if s, ok := m["content"].(string); ok && s != "" {
+						if r, leaked := stripMeta(s); leaked {
+							m["content"] = r
+							s = r
+							changed = true
+						}
 						if r := repairTags(s); r != s {
 							m["content"] = r
 							s = r
@@ -576,6 +607,7 @@ func injectNoThink(req *http.Request) *reqMeta {
 	}
 	injectMemoryNote(body)
 	injectVisionNote(body)
+	injectGoldenRule(body)
 
 	out, err := json.Marshal(body)
 	if err != nil {
