@@ -116,17 +116,33 @@ func takeControl(ctx context.Context, cli vectorpb.ExternalInterfaceClient) erro
 	}
 }
 
-// Learn walks the full enrollment: control -> face detection on -> FindFaces
-// sweep -> wait for steady sightings -> SetFaceToEnroll(next face, SayName)
-// -> verify. Runs in a goroutine; the console polls the status.
+// Learn walks the full enrollment: wake -> control -> detection -> announce
+// -> FindFaces -> on first sighting stop the sweep and say "hold still" ->
+// SetFaceToEnroll -> patient verify (the firmware ceremony can take well
+// over a minute: live it committed only after our first 25s poll gave up) ->
+// "hello NAME". Runs in a goroutine; the console polls the status.
 func (f *faceTrainer) Learn(name string) {
 	defer func() {
 		faces.mu.Lock()
 		f.busy = false
 		faces.mu.Unlock()
 	}()
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
+
+	esn, err := activeESN()
+	if err != nil {
+		f.fail(err)
+		return
+	}
+
+	// Behaviors (FindFaces) are silently ignored while he sleeps: wake
+	// first and let wire-pod's wake-window churn settle before we grab
+	// control - proven live 2026-12-23.
+	f.setStatus("waking him up...")
+	base := env("WIREPOD_URL", "http://wire-pod:8080")
+	_ = wake(esn, base)
+	time.Sleep(11 * time.Second)
 
 	conn, cli, err := faceDial()
 	if err != nil {
@@ -144,7 +160,13 @@ func (f *faceTrainer) Learn(name string) {
 		f.fail(fmt.Errorf("face detection refused: %w", err))
 		return
 	}
-	events, err := cli.EventStream(ctx, &vectorpb.EventRequest{})
+	events, err := cli.EventStream(ctx, &vectorpb.EventRequest{
+		ListType: &vectorpb.EventRequest_WhiteList{
+			WhiteList: &vectorpb.FilterList{List: []string{
+				"robot_observed_face", "robot_changed_observed_face_id",
+			}},
+		},
+	})
 	if err != nil {
 		f.fail(fmt.Errorf("event stream: %w", err))
 		return
@@ -165,69 +187,98 @@ func (f *faceTrainer) Learn(name string) {
 		}
 	}()
 
-	f.setStatus("looking for a face - stand still in front of him (~30-50 cm)")
-	ff, err := cli.FindFaces(ctx, &vectorpb.FindFacesRequest{})
-	if err != nil {
+	// our own session holds control, so we speak on that same session
+	sayNow := func(text string) {
+		_, _ = cli.SayText(ctx, &vectorpb.SayTextRequest{
+			Text: text, UseVectorVoice: true, DurationScalar: 1.0,
+		})
+	}
+
+	sayNow("Looking for a new face! This one will be called " + name + ".")
+	f.setStatus("looking for a face - stand ~40 cm in front, face at camera height")
+	if _, err := cli.FindFaces(ctx, &vectorpb.FindFacesRequest{}); err != nil {
 		f.fail(fmt.Errorf("FindFaces: %w", err))
 		return
 	}
-	_ = ff
 
-	sightings := 0
-	deadline := time.Now().Add(75 * time.Second)
+	enrolling := false
+	deadline := time.Now().Add(90 * time.Second)
 	for time.Now().Before(deadline) {
 		select {
 		case id, ok := <-seenCh:
 			if !ok {
+				if enrolling {
+					continue // event stream closed during ceremony: verify loop still runs
+				}
 				f.fail(fmt.Errorf("event stream ended during the scan"))
 				return
 			}
-			if id > 0 { // someone already recognized: let the NEW person step up
-				f.setStatus(fmt.Sprintf("that is somebody I already know (id %d) - new person, step forward", id))
+			if enrolling {
+				continue // extra sightings during ceremony: ignore
+			}
+			if id > 0 { // an already-known face: never re-name it
+				f.setStatus(fmt.Sprintf("that is somebody I already know (id %d) - the NEW person steps into view", id))
 				continue
 			}
-			sightings++
-			f.setStatus(fmt.Sprintf("sighting %d - hold still a moment...", sightings))
-			if sightings < 3 {
-				continue
-			}
-			f.setStatus("enrolling as " + name + " (watch the celebration!)")
+			// First sighting: kill the 360 sweep and freeze the moment.
+			_, _ = cli.DriveWheels(ctx, &vectorpb.DriveWheelsRequest{
+				LeftWheelMmps: 0, RightWheelMmps: 0, LeftWheelMmps2: 0, RightWheelMmps2: 0,
+			})
+			f.setStatus(fmt.Sprintf("face spotted (id %d) - holding, do not move", id))
+			sayNow("Don't move please, I am looking at you.")
 			if _, err := cli.SetFaceToEnroll(ctx, &vectorpb.SetFaceToEnrollRequest{
 				Name:        name,
-				ObservedId:  0, // next face he sees: the one he is looking at
+				ObservedId:  0, // the face he is looking at right now
 				SaveToRobot: true,
 				SayName:     true,
 			}); err != nil {
 				f.fail(fmt.Errorf("SetFaceToEnroll: %w", err))
 				return
 			}
-			time.Sleep(6 * time.Second) // ceremony time
-			resp, err := cli.RequestEnrolledNames(context.Background(),
-				&vectorpb.RequestEnrolledNamesRequest{})
-			if err == nil {
-				names := make([]string, 0, len(resp.GetFaces()))
-				for _, fa := range resp.GetFaces() {
-					names = append(names, fa.GetName())
-				}
-				faces.mu.Lock()
-				f.enrolled = names
-				faces.mu.Unlock()
-				for _, n := range names {
-					if strings.EqualFold(n, name) {
-						f.setStatus("ENROLLED: " + name + " - he knows this face now")
-						cli.EnableFaceDetection(context.Background(), &vectorpb.EnableFaceDetectionRequest{Enable: false})
-						return
-					}
-				}
-			}
-			f.fail(fmt.Errorf("firmware did not save the enrollment (faces: %v)",
-				resp.GetFaces()))
-			return
+			enrolling = true
+			f.setStatus("enrolling " + name + " - stay still until he says hello")
 		case <-time.After(3 * time.Second):
-			f.setStatus("still searching... move slowly into his view (~30-50 cm, lit)")
+			if enrolling {
+				if done := f.verify(name, cli); done {
+					sayNow("Hello " + name + "! I know your face now.")
+					cli.EnableFaceDetection(context.Background(), &vectorpb.EnableFaceDetectionRequest{Enable: false})
+					return
+				}
+				continue
+			}
+			f.setStatus("still searching - move slowly into his view (~40 cm, lit)")
 		}
 	}
-	f.fail(fmt.Errorf("no steady face spotted in 75s - lighting? too close/far?"))
+	if enrolling {
+		if done := f.verify(name, cli); done {
+			sayNow("Hello " + name + "! I know your face now.")
+			cli.EnableFaceDetection(context.Background(), &vectorpb.EnableFaceDetectionRequest{Enable: false})
+			return
+		}
+	}
+	f.fail(fmt.Errorf("no steady face inside 90s - lighting? distance? camera height?"))
+}
+
+// verify polls RequestEnrolledNames (the ceremony outlives old assumptions).
+func (f *faceTrainer) verify(name string, cli vectorpb.ExternalInterfaceClient) bool {
+	resp, err := cli.RequestEnrolledNames(context.Background(), &vectorpb.RequestEnrolledNamesRequest{})
+	if err != nil {
+		return false
+	}
+	names := make([]string, 0, len(resp.GetFaces()))
+	for _, fa := range resp.GetFaces() {
+		names = append(names, fa.GetName())
+	}
+	faces.mu.Lock()
+	f.enrolled = names
+	faces.mu.Unlock()
+	for _, n := range names {
+		if strings.EqualFold(n, name) {
+			f.setStatus("ENROLLED: " + name + " - he knows this face now")
+			return true
+		}
+	}
+	return false
 }
 
 // validFaceName keeps quotes and shell-ish junk out of the firmware field.
