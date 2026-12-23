@@ -183,6 +183,10 @@ func sayHolding(esn, text string) {
 	if err := behaviorControl(esn, base); err != nil {
 		log.Printf("hide-seek: re-assume control failed: %v", err)
 	}
+	// assume_behavior_control answers "success" BEFORE the grant lands;
+	// speaking immediately races it and the line is silently dropped
+	// (live: kid heard the tease but not the announcement or Ready).
+	time.Sleep(600 * time.Millisecond)
 	u := base + "/api-sdk/say_text?serial=" + url.QueryEscape(esn) + "&text=" + url.QueryEscape(text)
 	resp, err := proClient.Get(u)
 	if err == nil {
@@ -236,9 +240,11 @@ func runHideSeek(esn string) {
 	_ = wake(esn, base)
 	time.Sleep(2 * time.Second) // fire()'s proven gap; 800ms collided with the wake window
 	sayHolding(esn, "Hide and seek! Okay "+who+", cover your eyes. I am counting!")
-	// counting window so she can hide
-	for i := 1; i <= 5 && !hs.aborted(); i++ {
-		time.Sleep(3 * time.Second)
+	// A REAL countdown: spoken numbers, ~18 s of hiding time. Each line
+	// re-assumes control on its own, so even if wire-pod snatches it
+	// between numbers the next one lands.
+	for n := 10; n >= 1 && !hs.aborted(); n-- {
+		sayHolding(esn, fmt.Sprintf("%d!", n))
 	}
 	sayHolding(esn, "Ready or not, here comes Vector!")
 
