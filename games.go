@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"math/rand"
 	"net/url"
 	"regexp"
 	"sync"
@@ -37,30 +36,6 @@ var hs = &hideSeek{}
 func hsBusy() bool {
 	running, _ := hs.Snapshot()
 	return running
-}
-
-// gameStep is the pure brain: given what the last peek saw, what next?
-type gameStep int
-
-const (
-	stepTurn gameStep = iota
-	stepApproach
-	stepFound
-	stepWander
-	stepGiveUp
-)
-
-func decideStep(scan int, maxScans int, visible bool) gameStep {
-	switch {
-	case visible:
-		return stepApproach
-	case scan >= maxScans:
-		return stepGiveUp
-	case scan%2 == 0:
-		return stepWander
-	default:
-		return stepTurn
-	}
 }
 
 // StartHideSeek launches the game if idle. Non-blocking.
@@ -298,24 +273,23 @@ func runHideSeek(esn string) {
 			return
 		}
 
-		switch decideStep(scan, maxScans, false) {
-		case stepWander:
-			// relocate: a short random-ish roam (firmware avoids obstacles)
-			if rand.Intn(2) == 0 {
-				burst(esn, 80, 80, 900*time.Millisecond)
-			} else {
-				turnInPlace(esn, 1100)
-			}
-			fallthrough
-		case stepTurn:
-			if scan%3 == 1 {
-				sayHolding(esn, "Hmmmm, where could she be?")
-			}
-		case stepGiveUp:
-			sayHolding(esn, "Okay okay, I give up! Come out, come out wherever you are!")
-			return
-		default:
+		// Not this circle: WALK to a fresh lookout like a real seeker -
+		// drive forward, swing to a new heading, grumble for atmosphere.
+		// (Raw wheels: this game is meant for flat floor with grown-ups
+		// watching; bursts are short and slow.)
+		if hs.aborted() {
+			continue
 		}
+		switch scan % 3 {
+		case 1:
+			sayHolding(esn, "Hmmmm, where could she be?")
+		case 2:
+			sayHolding(esn, "Let's check over there!")
+		default:
+			sayHolding(esn, "I know she is close... beep boop...")
+		}
+		burst(esn, 105, 105, 1400*time.Millisecond) // ~15 cm forward
+		turnInPlace(esn, 550)                       // new heading
 	}
 	sayHolding(esn, "You win, "+who+"! You are too good at hiding!")
 }
