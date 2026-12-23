@@ -160,13 +160,10 @@ func (f *faceTrainer) Learn(name string) {
 		f.fail(fmt.Errorf("face detection refused: %w", err))
 		return
 	}
-	events, err := cli.EventStream(ctx, &vectorpb.EventRequest{
-		ListType: &vectorpb.EventRequest_WhiteList{
-			WhiteList: &vectorpb.FilterList{List: []string{
-				"robot_observed_face", "robot_changed_observed_face_id",
-			}},
-		},
-	})
+	// EMPTY request = the firmware's full firehose. A whitelist (even with
+	// correct-looking snake_case names) yielded ZERO events live - the
+	// successful enrollment yesterday ran filterless.
+	events, err := cli.EventStream(ctx, &vectorpb.EventRequest{})
 	if err != nil {
 		f.fail(fmt.Errorf("event stream: %w", err))
 		return
@@ -196,6 +193,20 @@ func (f *faceTrainer) Learn(name string) {
 
 	sayNow("Looking for a new face! This one will be called " + name + ".")
 	f.setStatus("looking for a face - stand ~40 cm in front, face at camera height")
+
+	// Which face ids genuinely have NAMES right now? Erasing a face clears
+	// its name but the firmware tracker keeps recognising the same id
+	// (live: Dad erased then instantly "known id 1" again). Ids without a
+	// name are re-enrollable.
+	named := map[int32]bool{}
+	if enr, err := cli.RequestEnrolledNames(ctx, &vectorpb.RequestEnrolledNamesRequest{}); err == nil {
+		for _, fa := range enr.GetFaces() {
+			if fa.GetName() != "" {
+				named[fa.GetFaceId()] = true
+			}
+		}
+	}
+
 	if _, err := cli.FindFaces(ctx, &vectorpb.FindFacesRequest{}); err != nil {
 		f.fail(fmt.Errorf("FindFaces: %w", err))
 		return
@@ -216,7 +227,7 @@ func (f *faceTrainer) Learn(name string) {
 			if enrolling {
 				continue // extra sightings during ceremony: ignore
 			}
-			if id > 0 { // an already-known face: never re-name it
+			if id > 0 && named[id] { // a face with a real name: never overwrite
 				f.setStatus(fmt.Sprintf("that is somebody I already know (id %d) - the NEW person steps into view", id))
 				continue
 			}
@@ -226,9 +237,16 @@ func (f *faceTrainer) Learn(name string) {
 			})
 			f.setStatus(fmt.Sprintf("face spotted (id %d) - holding, do not move", id))
 			sayNow("Don't move please, I am looking at you.")
+			// ObservedId semantics: 0 = the NEXT new face he sees. Works for
+			// strangers, but an erased-yet-still-tracked face (known id, no
+			// name) would never count as "new" - pass the id explicitly then.
+			target := int32(0)
+			if id > 0 {
+				target = id
+			}
 			if _, err := cli.SetFaceToEnroll(ctx, &vectorpb.SetFaceToEnrollRequest{
 				Name:        name,
-				ObservedId:  0, // the face he is looking at right now
+				ObservedId:  target,
 				SaveToRobot: true,
 				SayName:     true,
 			}); err != nil {
@@ -239,6 +257,10 @@ func (f *faceTrainer) Learn(name string) {
 			f.setStatus("enrolling " + name + " - stay still until he says hello")
 		case <-time.After(3 * time.Second):
 			if enrolling {
+				// keep the body planted while the ceremony scans
+				_, _ = cli.DriveWheels(ctx, &vectorpb.DriveWheelsRequest{
+					LeftWheelMmps: 0, RightWheelMmps: 0, LeftWheelMmps2: 0, RightWheelMmps2: 0,
+				})
 				if done := f.verify(name, cli); done {
 					sayNow("Hello " + name + "! I know your face now.")
 					cli.EnableFaceDetection(context.Background(), &vectorpb.EnableFaceDetectionRequest{Enable: false})
