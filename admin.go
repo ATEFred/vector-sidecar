@@ -183,6 +183,11 @@ func adminMux() *http.ServeMux {
 	}))
 	mux.HandleFunc("POST /api/vision-peek", adminGuard(handlePeek))
 	mux.HandleFunc("GET /api/game", adminGuard(handleGameStatus))
+	// GET variants: wire-pod custom intents run bare wget, which speaks GET.
+	// (A GET that starts a game is uncouth; this is a LAN toy robot. Proven
+	// failure mode otherwise: intent wget silently received the HTML page.)
+	mux.HandleFunc("GET /api/game/hide-seek", adminGuard(handleGameStart))
+	mux.HandleFunc("GET /api/game/stop", adminGuard(handleGameStop))
 	mux.HandleFunc("POST /api/game/hide-seek", adminGuard(handleGameStart))
 	mux.HandleFunc("POST /api/game/stop", adminGuard(handleGameStop))
 	mux.HandleFunc("GET /api/faces", adminGuard(func(w http.ResponseWriter, _ *http.Request) {
