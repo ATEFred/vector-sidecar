@@ -165,6 +165,9 @@ func activeESN() (string, error) {
 }
 
 func (p *proactive) fire() error {
+	if faceBusy() {
+		return fmt.Errorf("face learning in progress - parked")
+	}
 	esn, err := activeESN()
 	if err != nil {
 		return err

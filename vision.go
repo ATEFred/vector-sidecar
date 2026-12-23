@@ -295,6 +295,9 @@ func (v *vision) Run() {
 		if !v.enabled {
 			continue
 		}
+		if faceBusy() {
+			continue // camera + behavior control belong to the face scan
+		}
 		now := time.Now()
 		mins := now.Hour()*60 + now.Minute()
 		if mins < v.windowLo || mins > v.windowHi {

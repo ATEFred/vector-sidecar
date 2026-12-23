@@ -8,6 +8,7 @@ package main
 import (
 	"crypto/subtle"
 	"encoding/json"
+	"io"
 	"net/http"
 	"strconv"
 	"time"
@@ -184,7 +185,34 @@ func adminMux() *http.ServeMux {
 	mux.HandleFunc("GET /api/game", adminGuard(handleGameStatus))
 	mux.HandleFunc("POST /api/game/hide-seek", adminGuard(handleGameStart))
 	mux.HandleFunc("POST /api/game/stop", adminGuard(handleGameStop))
+	mux.HandleFunc("GET /api/faces", adminGuard(func(w http.ResponseWriter, _ *http.Request) {
+		stored, err := listFaces()
+		snap := faces.Snapshot()
+		snap["stored"] = stored
+		snap["stored_err"] = errText(err)
+		writeJSON(w, snap)
+	}))
+	mux.HandleFunc("POST /api/faces/learn", adminGuard(func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Name string `json:"name"`
+		}
+		_ = json.NewDecoder(io.LimitReader(r.Body, 1024)).Decode(&in)
+		if err := faces.Start(in.Name); err != nil {
+			w.WriteHeader(http.StatusConflict)
+			writeJSON(w, map[string]any{"ok": false, "msg": err.Error()})
+			return
+		}
+		writeJSON(w, map[string]any{"ok": true,
+			"msg": "learning " + in.Name + " - have them stand still in front of Vector (~30-50 cm)"})
+	}))
 	return mux
+}
+
+func errText(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
 }
 
 // The console is a single self-contained page: no CDN, no build step,
@@ -276,6 +304,21 @@ const adminHTML = `<!doctype html>
   </div>
   <p class="muted" id="vis">eyes: &hellip;</p>
   <p class="muted" id="game">game: idle</p>
+ </div>
+
+ <div class="card">
+  <h2>Faces &mdash; teach him who is who</h2>
+  <div class="bar">
+    <input id="facename" placeholder="name, e.g. Maya" style="max-width:180px"
+           onkeydown="if(event.key==='Enter')learnFace()">
+    <button onclick="learnFace()">&#129497; Learn this face</button>
+    <button onclick="loadFaces()">Refresh</button>
+  </div>
+  <p class="muted" id="faces">faces: &hellip;</p>
+  <p class="muted">Click, then have the person stand 30-50 cm in front of him, face lit,
+  holding still. He turns around looking for them, then celebrates with the name.
+  Works right in front of the robot &mdash; his little camera sits low, faces at
+  camera height enroll best (kids: kneeling down works great).</p>
  </div>
 
  <div class="card">
@@ -416,6 +459,30 @@ function pollGame() {
   }).catch(function () {});
 }
 setInterval(pollGame, 8000);
+function learnFace() {
+  var n = document.getElementById('facename').value.trim();
+  if (!n) { toast('type a name first', 1); return; }
+  if (!confirm('Teach Vector the face of "' + n + '"?\n\nHe will turn around hunting for a face.\nHave the person stand 30-50 cm in front of him, well lit, holding still.')) return;
+  req('/api/faces/learn', { method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: n }) })
+    .then(function (r) { toast(r.msg); pollFaces(); })
+    .catch(function (e) { toast('face learning failed: ' + (e.message || e), 1); });
+}
+function pollFaces() {
+  req('/api/faces').then(function (f) {
+    var known = 'none yet';
+    try { var a = JSON.parse(f.stored || '[]');
+      if (a.length) known = a.map(function (x) { return x.name || ('#' + x.face_id); }).join(', ');
+    } catch (e) {}
+    var line = 'faces he knows: ' + known;
+    if (f.busy) line += '  ·  LEARNING NOW: ' + f.status;
+    else if (f.last_error) line += '  ·  last try: ' + f.last_error;
+    else if (f.status) line += '  ·  last: ' + f.status;
+    document.getElementById('faces').textContent = line;
+  }).catch(function () {});
+}
+setInterval(pollFaces, 4000);
 function clearHist() {
   if (!confirm('Wipe the raw transcript? The notebook (what he "knows") is kept.')) return;
   req('/api/clear-history', { method: 'POST' })
