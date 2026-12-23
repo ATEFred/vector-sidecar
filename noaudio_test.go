@@ -114,8 +114,7 @@ func TestServeSilentNudge(t *testing.T) {
 	}
 }
 
-func TestServeSilentJSONMode(t *testing.T) {
-	old := silences
+func TestServeSilentJSONMode(t *testing.T) {	old := silences
 	silences = &silenceGate{}
 	defer func() { silences = old }()
 

@@ -11,8 +11,17 @@ import (
 	"log"
 	"math/rand"
 	"net/url"
+	"regexp"
 	"sync"
 	"time"
+)
+
+// Voice commands caught on the CHAT path (the firmware sometimes sends
+// game phrases through its chit-chat pipeline, which wire-pod never checks
+// custom intents for). Tolerant of STT wobble; deliberately narrow.
+var (
+	reGameVoiceStart = regexp.MustCompile(`hide.{0,4}and.{0,4}s[ae]?ek|hide\s*seek|nascondino`)
+	reGameVoiceStop  = regexp.MustCompile(`stop\s+(playing|the\s+game|searching|it)|game\s+over|gioco\s+finito`)
 )
 
 type hideSeek struct {

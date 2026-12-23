@@ -138,15 +138,39 @@ func main() {
 	// Silent turns (wire-pod's intent_system_noaudio: wake window expired
 	// without hearing anything) must NEVER reach the model - an empty turn
 	// plus nearby memory makes it confabulate. Answer them here instead.
+	//
+	// Game commands are intercepted here TOO: the robot firmware routes
+	// chatty phrasings ("let's play hide and seek") through its
+	// knowledge-graph pipeline, and wire-pod only checks custom intents on
+	// the intent pipeline - so the words reach us and nobody else would
+	// ever start the game. Better to own it.
 	mux.HandleFunc("/v1/chat/completions", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && r.Body != nil {
 			raw, err := io.ReadAll(r.Body)
 			_ = r.Body.Close()
-			if err == nil && isSilentChatReq(raw) {
-				serveSilent(w, raw)
-				return
+			if err == nil {
+				var body map[string]any
+				if json.Unmarshal(raw, &body) == nil {
+					userText := strings.ToLower(strings.TrimSpace(extractUserText(body)))
+					switch {
+					case userText == "":
+						serveSilent(w, raw)
+						return
+					case reGameVoiceStart.MatchString(userText) && !hsBusy():
+						if err := StartHideSeek(); err == nil {
+							log.Printf("game: voice start via chat path (%q)", truncateStr(userText, 48))
+							servePureSilence(w, raw) // the game announces itself
+							return
+						}
+					case hsBusy() && reGameVoiceStop.MatchString(userText):
+						StopGame()
+						log.Printf("game: voice stop via chat path (%q)", truncateStr(userText, 48))
+						servePureSilence(w, raw) // the game says its own goodbye
+						return
+					}
+				}
+				r.Body = io.NopCloser(bytes.NewReader(raw))
 			}
-			r.Body = io.NopCloser(bytes.NewReader(raw))
 		}
 		rp.ServeHTTP(w, r)
 	})

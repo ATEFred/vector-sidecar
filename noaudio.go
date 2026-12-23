@@ -91,6 +91,14 @@ func isSilentChatReq(raw []byte) bool {
 // No NVR on pure silence: the conversation closes cleanly instead of looping
 // wake-window -> silence -> wake-window.
 func serveSilent(w http.ResponseWriter, raw []byte) {
+	serveAnswer(w, raw, silences.reply(time.Now()))
+}
+
+// servePureSilence closes a turn without speech and without re-arming the
+// mic: used when something else (the game) takes over the robot's voice.
+func servePureSilence(w http.ResponseWriter, raw []byte) { serveAnswer(w, raw, "") }
+
+func serveAnswer(w http.ResponseWriter, raw []byte, text string) {
 	stream := true
 	var body map[string]any
 	if json.Unmarshal(raw, &body) == nil {
@@ -98,7 +106,6 @@ func serveSilent(w http.ResponseWriter, raw []byte) {
 			stream = s
 		}
 	}
-	text := silences.reply(time.Now())
 	if text != "" {
 		text += " " + voiceRequestTag // invite a reply, then it's the kid's move
 	}

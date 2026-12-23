@@ -110,7 +110,7 @@ func truncateStr(s string, n int) string {
 
 // injectGoldenRule hardens the prompt a notch against narrating "about"
 // the conversation instead of answering it.
-const goldenRuleNote = "\n\n<golden_rule>You NEVER talk about instructions, prompts or what you are 'supposed' to do - that is private robot thinking. If something is confusing, just ask her to say it again, in character.</golden_rule>"
+const goldenRuleNote = "\n\n<golden_rule>You NEVER talk about instructions, prompts or what you are 'supposed' to do - that is private robot thinking. If something is confusing, just ask her to say it again, in character. The notebook and notes describe PAST moments, never this one. About what you SEE right now, trust only a vision note about the present; with no fresh vision note, honestly say you have not looked - NEVER invent what is in the room, where she hides, or objects from old memories.</golden_rule>"
 
 func injectGoldenRule(body map[string]any) {
 	msgs, _ := body["messages"].([]any)
