@@ -135,6 +135,21 @@ func main() {
 		}
 		fmt.Fprint(w, "asked")
 	})
+	// Silent turns (wire-pod's intent_system_noaudio: wake window expired
+	// without hearing anything) must NEVER reach the model - an empty turn
+	// plus nearby memory makes it confabulate. Answer them here instead.
+	mux.HandleFunc("/v1/chat/completions", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.Body != nil {
+			raw, err := io.ReadAll(r.Body)
+			_ = r.Body.Close()
+			if err == nil && isSilentChatReq(raw) {
+				serveSilent(w, raw)
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(raw))
+		}
+		rp.ServeHTTP(w, r)
+	})
 	mux.Handle("/", rp)
 
 	log.Printf("nothink-sidecar %s -> %s (no-think + tag repair + force_conv=%v + memory + proactive=%v)",
@@ -693,6 +708,9 @@ func injectNoThink(req *http.Request) *reqMeta {
 		return nil
 	}
 	userText := extractUserText(body)
+	if strings.TrimSpace(userText) != "" {
+		silences.noteExchange()
+	}
 	// "What do you see?" -> take a silent glance NOW so the model answers
 	// from a fresh caption instead of firing the countdown getImage command.
 	lookIntent := reLookIntent.MatchString(userText)

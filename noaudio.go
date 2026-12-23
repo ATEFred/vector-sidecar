@@ -1,0 +1,148 @@
+// noaudio.go: silence must never reach the free-form model.
+//
+// When a wake window expires without hearing anything, wire-pod fires
+// intent_system_noaudio and sends the LLM a request whose user text is EMPTY.
+// The model, handed an empty turn plus whatever the notebook/captions contain,
+// confabulates: live, after a story and silence, it blurted "Hiding behind the
+// sofa cushions is a classic move! ... can he join behind the pillows" - the
+// hide-and-seek caption leaking into an unrelated moment.
+//
+// Fix: the sidecar recognises empty-transcription requests and answers them
+// ITSELF without contacting the model. Normally that answer is pure silence
+// (no mic re-arm: the conversation ends, wake word needed again). Only when
+// the child was talking moments ago AND we have not nudged recently does it
+// speak ONE canned, context-free line - inviting a shy kid back in without
+// inventing content. Never during a game: the game owns the robot's voice.
+package main
+
+import (
+	"encoding/json"
+	"io"
+	"log"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+)
+
+type silenceGate struct {
+	mu        sync.Mutex
+	lastTalk  time.Time // last time we heard the CHILD actually speak
+	lastNudge time.Time
+	nextLine  int
+}
+
+var silences = &silenceGate{}
+
+var silentNudges = []string{
+	"Hmm, I thought I heard a secret word! Say it again?",
+	"My audio sensors were still warming up. Tell me again?",
+	"Beep boop... still listening. I am here when you are ready.",
+}
+
+// noteExchange marks that real speech just went through the proxy.
+func (g *silenceGate) noteExchange() {
+	g.mu.Lock()
+	g.lastTalk = time.Now()
+	g.mu.Unlock()
+}
+
+// reply picks the canned answer for a silent turn: "" means stay silent.
+func (g *silenceGate) reply(now time.Time) string {
+	if env("SILENT_NUDGE", "on") != "on" {
+		return ""
+	}
+	if hsBusy() {
+		return "" // a game is running: it owns the voice, stay out
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	engage := time.Duration(atoiDefault(env("SILENT_ENGAGE_MIN", "3"), 3)) * time.Minute
+	cooldown := time.Duration(atoiDefault(env("SILENT_NUDGE_MIN", "5"), 5)) * time.Minute
+	if now.Sub(g.lastTalk) > engage {
+		return "" // nobody was talking: wake misfire or empty room
+	}
+	if now.Sub(g.lastNudge) < cooldown {
+		return "" // already invited them back recently; more silence
+	}
+	g.lastNudge = now
+	line := silentNudges[g.nextLine%len(silentNudges)]
+	g.nextLine++
+	log.Printf("noaudio: engaged silence - nudging (cooldown %v)", cooldown)
+	return line
+}
+
+// isSilentChatReq reports true for chat-completion requests whose latest user
+// message is empty/whitespace: the signature of intent_system_noaudio.
+// Anything unparseable is NOT silent - it flows on to the normal pipeline.
+func isSilentChatReq(raw []byte) bool {
+	var body map[string]any
+	if json.Unmarshal(raw, &body) != nil {
+		return false
+	}
+	if _, ok := body["messages"]; !ok {
+		return false
+	}
+	return strings.TrimSpace(extractUserText(body)) == ""
+}
+
+// serveSilent answers a silent turn without touching the model, matching the
+// shape wire-pod expects (SSE or JSON, whichever the request asked for).
+// No NVR on pure silence: the conversation closes cleanly instead of looping
+// wake-window -> silence -> wake-window.
+func serveSilent(w http.ResponseWriter, raw []byte) {
+	stream := true
+	var body map[string]any
+	if json.Unmarshal(raw, &body) == nil {
+		if s, ok := body["stream"].(bool); ok {
+			stream = s
+		}
+	}
+	text := silences.reply(time.Now())
+	if text != "" {
+		text += " " + voiceRequestTag // invite a reply, then it's the kid's move
+	}
+	if !stream {
+		resp := map[string]any{
+			"object": "chat.completion",
+			"model":  "nothink-sidecar",
+			"choices": []any{map[string]any{
+				"index":         0,
+				"message":       map[string]any{"role": "assistant", "content": text},
+				"finish_reason": "stop",
+			}},
+		}
+		out, _ := json.Marshal(resp)
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Length", itoa(int64(len(out))))
+		_, _ = w.Write(out)
+		return
+	}
+	chunk := func(content string, last bool) string {
+		delta := map[string]any{}
+		if content != "" {
+			delta["content"] = content
+		}
+		ch := map[string]any{"index": 0, "delta": delta}
+		if last {
+			ch["finish_reason"] = "stop"
+		}
+		b, _ := json.Marshal(map[string]any{
+			"object":   "chat.completion.chunk",
+			"model":    "nothink-sidecar",
+			"created":  time.Now().Unix(),
+			"choices":  []any{ch},
+		})
+		return "data: " + string(b) + "\n\n"
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	if text != "" {
+		_, _ = io.WriteString(w, chunk(text, false))
+	}
+	_, _ = io.WriteString(w, chunk("", true))
+	_, _ = io.WriteString(w, "data: [DONE]\n\n")
+	if f, ok := w.(http.Flusher); ok {
+		f.Flush()
+	}
+}

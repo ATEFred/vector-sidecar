@@ -24,6 +24,12 @@ type hideSeek struct {
 
 var hs = &hideSeek{}
 
+// hsBusy reports whether a game currently owns the robot's voice.
+func hsBusy() bool {
+	running, _ := hs.Snapshot()
+	return running
+}
+
 // gameStep is the pure brain: given what the last peek saw, what next?
 type gameStep int
 
