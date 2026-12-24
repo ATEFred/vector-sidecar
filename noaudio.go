@@ -135,10 +135,10 @@ func serveAnswer(w http.ResponseWriter, raw []byte, text string) {
 			ch["finish_reason"] = "stop"
 		}
 		b, _ := json.Marshal(map[string]any{
-			"object":   "chat.completion.chunk",
-			"model":    "nothink-sidecar",
-			"created":  time.Now().Unix(),
-			"choices":  []any{ch},
+			"object":  "chat.completion.chunk",
+			"model":   "nothink-sidecar",
+			"created": time.Now().Unix(),
+			"choices": []any{ch},
 		})
 		return "data: " + string(b) + "\n\n"
 	}

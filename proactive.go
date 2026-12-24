@@ -34,12 +34,12 @@ type proactive struct {
 	minGap    time.Duration // min time between two proactive questions
 	maxPerDay int
 
-	mu        sync.Mutex
-	lastFire  time.Time
-	lastAsk   time.Time // last conversation seen through the proxy
-	lastWhy   string    // last suppress reason (logged on change)
-	dayKey    string
-	dayCount  int
+	mu       sync.Mutex
+	lastFire time.Time
+	lastAsk  time.Time // last conversation seen through the proxy
+	lastWhy  string    // last suppress reason (logged on change)
+	dayKey   string
+	dayCount int
 }
 
 var proClient = &http.Client{Timeout: 15 * time.Second}

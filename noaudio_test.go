@@ -10,8 +10,8 @@ import (
 
 func chatBody(content string) []byte {
 	b, _ := json.Marshal(map[string]any{
-		"model":   "m",
-		"stream":  true,
+		"model":  "m",
+		"stream": true,
 		"messages": []any{
 			map[string]any{"role": "system", "content": "persona"},
 			map[string]any{"role": "user", "content": content},
@@ -58,7 +58,7 @@ func TestSilenceGate(t *testing.T) {
 	if g.reply(now.Add(time.Minute)) == "" {
 		t.Error("child was just talking -> one nudge expected")
 	}
-	if g.reply(now.Add(90 * time.Second)) != "" {
+	if g.reply(now.Add(90*time.Second)) != "" {
 		t.Error("second silence right after a nudge must be silent")
 	}
 	// cooldown expired, engagement window long gone -> silent again
@@ -114,7 +114,8 @@ func TestServeSilentNudge(t *testing.T) {
 	}
 }
 
-func TestServeSilentJSONMode(t *testing.T) {	old := silences
+func TestServeSilentJSONMode(t *testing.T) {
+	old := silences
 	silences = &silenceGate{}
 	defer func() { silences = old }()
 

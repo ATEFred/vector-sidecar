@@ -23,12 +23,12 @@ var reFirstSentence = regexp.MustCompile(`^\s*[\s\S]*?[.!?](\s|$)`)
 // reMetaTalk matches narration ABOUT the request instead of an answer to
 // it. Deliberately narrow - "user", "prompt", "query", "system message"
 // never appear in Vector's speech; he says "you", never "the user".
-var reMetaTalk = regexp.MustCompile(`(?i)`+
-	`^the (user|input|query|question|message|request|prompt)\b`+
-	`|^i (should|must|need to|have to|will) (respond|answer|reply|say|treat|assume|address|ignore)`+
-	`|\b(user input|user's (message|input|query)|system (prompt|message)|chat prompt)\b`+
-	`|\b(as (instructed|required)|per the (prompt|instructions?))\b`+
-	`|\bno (input|query|message|text) (was|were)\b`+
+var reMetaTalk = regexp.MustCompile(`(?i)` +
+	`^the (user|input|query|question|message|request|prompt)\b` +
+	`|^i (should|must|need to|have to|will) (respond|answer|reply|say|treat|assume|address|ignore)` +
+	`|\b(user input|user's (message|input|query)|system (prompt|message)|chat prompt)\b` +
+	`|\b(as (instructed|required)|per the (prompt|instructions?))\b` +
+	`|\bno (input|query|message|text) (was|were)\b` +
 	`|\bdid ?n[o']t provide (any|a|an) (input|query|message|text)\b`)
 
 // metaFallback is spoken when an entire answer was inner monologue.

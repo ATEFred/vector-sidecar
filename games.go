@@ -236,7 +236,7 @@ func runHideSeek(esn string) {
 			return
 		}
 		hs.setStatus(fmt.Sprintf("searching (round %d)", scan))
-	tallOneTeased := false
+		tallOneTeased := false
 
 		// full circle: 4 look directions
 		found := false

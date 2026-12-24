@@ -192,8 +192,8 @@ func main() {
 // shares with the original) to its per-request metadata. Bounded FIFO so
 // failed requests cannot leak.
 var bodyMeta = struct {
-	mu sync.Mutex
-	m  map[io.ReadCloser]*reqMeta
+	mu    sync.Mutex
+	m     map[io.ReadCloser]*reqMeta
 	order []io.ReadCloser
 }{m: map[io.ReadCloser]*reqMeta{}}
 
@@ -203,7 +203,7 @@ func putMeta(body io.ReadCloser, meta *reqMeta) {
 	bodyMeta.m[body] = meta
 	bodyMeta.order = append(bodyMeta.order, body)
 	for len(bodyMeta.order) > 256 {
-	 oldest := bodyMeta.order[0]
+		oldest := bodyMeta.order[0]
 		bodyMeta.order = bodyMeta.order[1:]
 		delete(bodyMeta.m, oldest)
 	}
@@ -449,6 +449,7 @@ func stripVoiceRequest(s string) string {
 	re := regexp.MustCompile(`\{\{\s*newVoiceRequest[^}]*\}\}`)
 	return strings.TrimSpace(re.ReplaceAllString(s, " "))
 }
+
 // flushRaw emits any held content unmodified (fail-open path).
 func (st *sseState) flushRaw(w io.Writer) error {
 	if st.pending == "" {

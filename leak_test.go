@@ -99,7 +99,8 @@ func TestPersonaSpeechNeverDropped(t *testing.T) {
 	}
 }
 
-func TestStripMetaJSONPath(t *testing.T) {	if out, leaked := stripMeta("Beep boop! What a day!"); leaked || out != "Beep boop! What a day!" {
+func TestStripMetaJSONPath(t *testing.T) {
+	if out, leaked := stripMeta("Beep boop! What a day!"); leaked || out != "Beep boop! What a day!" {
 		t.Errorf("clean json text altered: %q leaked=%v", out, leaked)
 	}
 	in := "The user did not provide any input. Real answer here."

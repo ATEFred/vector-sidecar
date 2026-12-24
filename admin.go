@@ -190,6 +190,15 @@ func adminMux() *http.ServeMux {
 	mux.HandleFunc("GET /api/game/stop", adminGuard(handleGameStop))
 	mux.HandleFunc("POST /api/game/hide-seek", adminGuard(handleGameStart))
 	mux.HandleFunc("POST /api/game/stop", adminGuard(handleGameStop))
+	mux.HandleFunc("GET /api/battery", adminGuard(func(w http.ResponseWriter, _ *http.Request) {
+		b, err := readBattery()
+		if err != nil {
+			w.WriteHeader(http.StatusBadGateway)
+			writeJSON(w, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, b)
+	}))
 	mux.HandleFunc("GET /api/faces", adminGuard(func(w http.ResponseWriter, _ *http.Request) {
 		stored, err := listFaces()
 		snap := faces.Snapshot()
@@ -272,6 +281,16 @@ const adminHTML = `<!doctype html>
    <input id="tok" type="password" placeholder="admin token">
    <button onclick="saveTok()">Unlock</button>
  </div></div>
+
+ <div class="card">
+  <h2>Battery</h2>
+  <div class="bar">
+    <button onclick="checkBattery()">&#128267; Check battery</button>
+    <span class="muted" id="batt">press to read his cell</span>
+  </div>
+  <p class="muted">While docked and charging, the firmware's own percent is
+  meaningless (it once read 2% at 4.35V). Trust the voltage estimate.</p>
+ </div>
 
  <div class="card">
   <h2>Notebook &mdash; what he knows about her (one fact per line)</h2>
@@ -488,6 +507,15 @@ function pollFaces() {
   }).catch(function () {});
 }
 setInterval(pollFaces, 4000);
+function checkBattery() {
+  req('/api/battery').then(function (b) {
+    var s = 'voltage ~' + b.estimate_pct + '% (' + b.volts.toFixed(2) + 'V)' +
+      ' · firmware says ' + b.level + '%' +
+      (b.on_dock ? ' · on dock' : '') + (b.charging ? ' · charging' : '') +
+      ' · ' + b.note;
+    document.getElementById('batt').textContent = s;
+  }).catch(function (e) { toast('battery read failed: ' + (e.message || e), 1); });
+}
 function clearHist() {
   if (!confirm('Wipe the raw transcript? The notebook (what he "knows") is kept.')) return;
   req('/api/clear-history', { method: 'POST' })

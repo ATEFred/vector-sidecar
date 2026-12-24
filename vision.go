@@ -34,8 +34,8 @@ type vision struct {
 	enabled    bool
 	windowLo   int
 	windowHi   int
-	peekMin    time.Duration     // min minutes between scheduled peeks
-	awakeTTL   time.Duration     // only peek if conversation seen this recently
+	peekMin    time.Duration // min minutes between scheduled peeks
+	awakeTTL   time.Duration // only peek if conversation seen this recently
 	reqTimeout time.Duration
 
 	mu        sync.Mutex

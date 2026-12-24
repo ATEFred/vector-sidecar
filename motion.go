@@ -5,6 +5,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/url"
@@ -14,7 +15,7 @@ import (
 
 // conservative limits: this thing plays next to a 6-year-old
 const (
-	maxWheelMMps = 120                    // ~3x slower than full speed
+	maxWheelMMps = 120 // ~3x slower than full speed
 	maxBurst     = 1500 * time.Millisecond
 )
 
@@ -53,6 +54,80 @@ func burst(esn string, lw, rw int, d time.Duration) {
 
 // turnInPlace rotates; duration is calibrated on the real robot (GAME_TURN_MS).
 func turnInPlace(esn string, ms int) { burst(esn, 90, -90, time.Duration(ms)*time.Millisecond) }
+
+// --- battery -------------------------------------------------------------
+//
+// While docked and charging the firmware reports a nonsense level (live:
+// "2%" at 4.354 V - full). Volts never lie, so we estimate from voltage
+// alongside the firmware number.
+
+type batteryInfo struct {
+	Level    int     `json:"level"`
+	Volts    float64 `json:"volts"`
+	Charging bool    `json:"charging"`
+	OnDock   bool    `json:"on_dock"`
+	EstPct   int     `json:"estimate_pct"`
+	Note     string  `json:"note"`
+}
+
+// estimateFromVolts: rough Li-ion curve, deliberately rounded down - a
+// battery gauge may only be wrong in one direction.
+func estimateFromVolts(v float64) int {
+	switch {
+	case v >= 4.15:
+		return 100
+	case v >= 4.05:
+		return 85
+	case v >= 3.95:
+		return 70
+	case v >= 3.85:
+		return 50
+	case v >= 3.75:
+		return 30
+	case v >= 3.65:
+		return 15
+	default:
+		return 0
+	}
+}
+
+func readBattery() (batteryInfo, error) {
+	esn, err := activeESN()
+	if err != nil {
+		return batteryInfo{}, err
+	}
+	base := env("WIREPOD_URL", "http://wire-pod:8080")
+	resp, err := proClient.Get(base + "/api-sdk/get_battery?serial=" + url.QueryEscape(esn))
+	if err != nil {
+		return batteryInfo{}, err
+	}
+	defer resp.Body.Close()
+	var raw struct {
+		BatteryLevel int     `json:"battery_level"`
+		BatteryVolts float64 `json:"battery_volts"`
+		IsCharging   bool    `json:"is_charging"`
+		IsOnCharger  bool    `json:"is_on_charger_platform"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&raw); err != nil {
+		return batteryInfo{}, err
+	}
+	b := batteryInfo{
+		Level: raw.BatteryLevel, Volts: raw.BatteryVolts,
+		Charging: raw.IsCharging, OnDock: raw.IsOnCharger,
+	}
+	b.EstPct = estimateFromVolts(b.Volts)
+	switch {
+	case b.OnDock && b.Charging:
+		b.Note = "on his dock, charging (firmware % is meaningless while charging - trust the volts)"
+	case b.OnDock:
+		b.Note = "on his dock, topped up"
+	case b.EstPct <= 30:
+		b.Note = "out roaming and LOW - send him home"
+	default:
+		b.Note = "out roaming"
+	}
+	return b, nil
+}
 
 // robotSay takes behavior control, speaks, releases - the sequence proven
 // necessary on 2.0.1 (SDK speech is ignored without control).
