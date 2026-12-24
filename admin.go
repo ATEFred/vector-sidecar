@@ -510,7 +510,9 @@ setInterval(pollFaces, 4000);
 function checkBattery() {
   req('/api/battery').then(function (b) {
     var s = 'voltage ~' + b.estimate_pct + '% (' + b.volts.toFixed(2) + 'V)' +
-      ' · firmware says ' + b.level + '%' +
+      (b.charging && b.on_dock
+        ? ' · firmware says ' + b.level + '% - ignore, it cannot gauge while charging'
+        : ' · firmware says ' + b.level + '%') +
       (b.on_dock ? ' · on dock' : '') + (b.charging ? ' · charging' : '') +
       ' · ' + b.note;
     document.getElementById('batt').textContent = s;
