@@ -113,6 +113,61 @@ func TestRegistryWheelsFlags(t *testing.T) {
 	}
 }
 
+func TestMotorDecisionFlow(t *testing.T) {
+	// Stub all robot-facing seams.
+	oldPlan, oldSay, oldStart, oldDock, oldActive := planMotor, motorRobotSay, startActionFn, dockedNow, motorESN
+	defer func() {
+		planMotor, motorRobotSay, startActionFn, dockedNow, motorESN = oldPlan, oldSay, oldStart, oldDock, oldActive
+	}()
+	motorESN = func() (string, error) { return "test-esn", nil }
+	var said []string
+	motorRobotSay = func(esn, text string) { said = append(said, text) }
+	var started *motorPlan
+	startActionFn = func(a *bodyAction, intro string, speak bool) error {
+		return nil
+	}
+	dockedNow = func() bool { return false }
+
+	// planner error -> admit it out loud
+	planMotor = func(string) (*motorPlan, error) { return nil, errBadUpstream }
+	decideMotorOrder("wiggle something", "x") // placeholder already "spoken"
+	if len(said) != 1 || !strings.Contains(said[0], "planner jammed") {
+		t.Errorf("want jam admission, got %v", said)
+	}
+
+	// impossible -> decline line, no action
+	said = nil
+	planMotor = func(string) (*motorPlan, error) {
+		return &motorPlan{Say: "No legs! I am a wheeled bot."}, nil
+	}
+	decideMotorOrder("backflip", "x")
+	if len(said) != 1 || !strings.Contains(said[0], "No legs") {
+		t.Errorf("want decline, got %v", said)
+	}
+
+	// drive while docked -> honest dock line
+	said = nil
+	dockedNow = func() bool { return true }
+	planMotor = func(string) (*motorPlan, error) {
+		return &motorPlan{Say: "Zoomies!", Actions: []motorStep{{A: "drive", L: 100, R: 100, Ms: 1000}}}, nil
+	}
+	decideMotorOrder("go fast", "x")
+	if len(said) != 1 || !strings.Contains(said[0], "dock") {
+		t.Errorf("want dock refusal, got %v", said)
+	}
+
+	// drive off dock -> action started
+	dockedNow = func() bool { return false }
+	startActionFn = func(a *bodyAction, intro string, speak bool) error {
+		started = &motorPlan{}
+		return nil
+	}
+	decideMotorOrder("go fast", "x")
+	if started == nil {
+		t.Error("expected action start off dock")
+	}
+}
+
 func TestParseMotorPlan(t *testing.T) {
 	for _, in := range []string{
 		`{"say":"Beep!","done":"","actions":[{"a":"drive","l":60,"r":60,"ms":800}]}`,

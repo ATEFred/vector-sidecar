@@ -51,25 +51,21 @@ func TestIsSilentChatReq(t *testing.T) {
 func TestSilenceGate(t *testing.T) {
 	g := &silenceGate{}
 	now := time.Now()
-	if g.reply(now) != "" {
-		t.Error("no conversation ever -> must stay silent (wake misfire)")
+	if got, reArm := g.reply(now); got == "" || reArm {
+		t.Errorf("wake misfire: one sentence, NO re-arm (loop risk); got %q/%v", got, reArm)
 	}
 	g.noteExchange()
-	if g.reply(now.Add(time.Minute)) == "" {
-		t.Error("child was just talking -> one nudge expected")
+	if got, reArm := g.reply(now.Add(time.Minute)); !strings.Contains(got, "again") && !strings.Contains(got, "listening") {
+		t.Errorf("child was just talking -> nudge expected, got %q", got)
+	} else if !reArm {
+		t.Error("nudge must re-arm the mic so the shy kid can answer")
 	}
-	if g.reply(now.Add(90*time.Second)) != "" {
-		t.Error("second silence right after a nudge must be silent")
+	if got, reArm := g.reply(now.Add(90 * time.Second)); got == "" || strings.Contains(got, "again") || reArm {
+		t.Errorf("second silence during cooldown -> short present line, no re-arm; got %q/%v", got, reArm)
 	}
-	// cooldown expired, engagement window long gone -> silent again
-	g2 := &silenceGate{lastTalk: now.Add(-30 * time.Minute), lastNudge: now.Add(-30 * time.Minute)}
-	if g2.reply(now) != "" {
-		t.Error("empty room after cooldown must stay silent")
-	}
-	// cooldown expired while still engaged -> nudge again
 	g3 := &silenceGate{lastTalk: now, lastNudge: now.Add(-6 * time.Minute)}
-	if g3.reply(now) == "" {
-		t.Error("engaged silence after cooldown should nudge once more")
+	if got := func() string { l, _ := g3.reply(now); return l }(); !strings.Contains(got, "again") && !strings.Contains(got, "listening") {
+		t.Errorf("engaged silence after cooldown should nudge once more, got %q", got)
 	}
 }
 
@@ -90,8 +86,8 @@ func TestServeSilentPureSilence(t *testing.T) {
 	if strings.Contains(body, "newVoiceRequest") {
 		t.Error("pure silence must NOT re-arm the mic (would loop wake windows)")
 	}
-	if strings.Contains(body, `{"content":`) {
-		t.Errorf("pure silence must carry no spoken text: %q", body)
+	if !strings.Contains(body, "Hmm?") && !strings.Contains(body, "I am here") && !strings.Contains(body, "right here") {
+		t.Errorf("misfire must get one short present line, got %q", body)
 	}
 }
 
@@ -134,8 +130,8 @@ func TestServeSilentJSONMode(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("invalid JSON: %v (%s)", err, rec.Body.String())
 	}
-	if resp.Choices[0].Message.Content != "" {
-		t.Errorf("pure silence JSON must be empty, got %q", resp.Choices[0].Message.Content)
+	if resp.Choices[0].Message.Content == "" {
+		t.Error("empty content makes the firmware announce an LLM error; must carry one sentence")
 	}
 }
 
@@ -153,7 +149,7 @@ func TestNudgeRespectsGame(t *testing.T) {
 		hs.mu.Unlock()
 	}()
 
-	if got := silences.reply(time.Now()); got != "" {
-		t.Error("during a game the game owns the voice: nudge must be suppressed")
+	if got, reArm := silences.reply(time.Now()); !strings.Contains(got, "game") || reArm {
+		t.Errorf("during a game a game-aware line (no re-arm) must satisfy the firmware, got %q/%v", got, reArm)
 	}
 }

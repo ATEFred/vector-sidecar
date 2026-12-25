@@ -156,8 +156,8 @@ func parseMotorPlan(content string) (*motorPlan, error) {
 	return &p, nil
 }
 
-// planMotor asks gufo (the cortex) for a movement plan. ~1-5 s.
-func planMotor(order string) (*motorPlan, error) {
+// planMotor asks gufo (the cortex) for a movement plan. ~1-5 s. Var: tests stub it.
+var planMotor = func(order string) (*motorPlan, error) {
 	body := map[string]any{
 		"model":                env("MODEL", "Qwen3.8 Flash Next"),
 		"max_tokens":           400,
@@ -231,43 +231,74 @@ func motorAction(p *motorPlan) *bodyAction {
 	return a
 }
 
+// planner/executor seams for tests
+var (
+	startActionFn  = StartAction
+	motorRobotSay  = func(esn, text string) { robotSay(esn, env("WIREPOD_URL", "http://wire-pod:8080"), text) }
+	motorESN       = activeESN
+	motorPlacehldr = []string{
+		"Ooh, a maneuver! Let me figure out my limbs...",
+		"Motor circuits computing! One moment...",
+	}
+)
+
 // serveMotorOrder handles one intercepted free-form physical command.
 // Returns true when the turn was served here (caller must not proxy).
+//
+// The FIRST BYTE must be fast: the firmware's voice window times out while
+// the cortex thinks (worst case 12 s), and a reply that lands after the
+// window dies can leave the robot's conversation state confused (observed
+// as "ignores everything" until a restart). So we serve a spoken
+// placeholder immediately and think in the background.
 func serveMotorOrder(w http.ResponseWriter, raw []byte, userText string) bool {
+	chain.note(userText)
+	placeholder := pickLine(motorPlacehldr)
+	serveLine(w, raw, placeholder)
+	go decideMotorOrder(userText, placeholder)
+	return true
+}
+
+// decideMotorOrder: plan, then execute, decline, or admit - all spoken
+// over the SDK after the placeholder has finished.
+func decideMotorOrder(userText, placeholder string) {
+	time.Sleep(speechDuration(placeholder) + 300*time.Millisecond) // let him finish talking
 	plan, err := planMotor(userText)
 	if err != nil {
 		log.Printf("bodycmd: planner failed for %q: %v", truncateStr(userText, 48), err)
-		chain.note(userText)
-		serveLine(w, raw, "Bzzt. My motor planner jammed on that one. Say it shorter?")
-		return true
+		line := "Bzzt. My motor planner jammed on that one. Say it shorter?"
+		if esn, e := motorESN(); e == nil {
+			motorRobotSay(esn, line)
+			chain.spoke(line)
+		}
+		return
 	}
 	if len(plan.Actions) == 0 {
-		// The cortex declined (impossible trick): the decline is the reply.
-		chain.note(userText)
 		log.Printf("bodycmd: polite decline for %q", truncateStr(userText, 48))
-		serveLine(w, raw, plan.Say)
-		return true
+		if esn, e := motorESN(); e == nil {
+			motorRobotSay(esn, plan.Say)
+			chain.spoke(plan.Say)
+		}
+		return
 	}
 	// Docks swallow wheel commands silently: never promise a drive that
-	// cannot happen (live bug: "Zoomies engaged!" + zero motion + "Whoosh").
+	// cannot happen (live bug 2026-12-25: "Zoomies engaged!" + zero motion).
 	if dockedNow() {
 		for _, s := range plan.Actions {
 			if s.A == "drive" {
-				chain.note(userText)
 				log.Printf("bodycmd: on dock, drive refused for %q", truncateStr(userText, 48))
-				serveLine(w, raw, "I would love to, but I am parked on my dock and my wheels go nowhere down here! Pick me up first!")
-				return true
+				line := "I would love to, but I am parked on my dock and my wheels go nowhere down here! Pick me up first!"
+				if esn, e := motorESN(); e == nil {
+					motorRobotSay(esn, line)
+					chain.spoke(line)
+				}
+				return
 			}
 		}
 	}
-	if err := StartAction(motorAction(plan), plan.Say, false); err != nil {
-		chain.note(userText)
-		serveLine(w, raw, "Hold on, I am right in the middle of a thing! Say stop and I am all yours.")
-		return true
+	if err := startActionFn(motorAction(plan), placeholder, false); err != nil {
+		log.Printf("bodycmd: start refused (%v)", err)
+		return
 	}
-	chain.note(userText)
-	log.Printf("bodycmd: %d step(s) for %q -> %q",
-		len(plan.Actions), truncateStr(userText, 48), truncateStr(plan.Say, 60))
-	serveLine(w, raw, plan.Say)
-	return true
+	log.Printf("bodycmd: %d step(s) for %q planned async",
+		len(plan.Actions), truncateStr(userText, 48))
 }

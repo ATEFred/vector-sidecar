@@ -502,7 +502,11 @@ func (st *sseState) finalize(w io.Writer) error {
 	if forceConv && !st.noReArm && len(full) > 0 &&
 		!strings.Contains(full, "newVoiceRequest") &&
 		!reGoodbye.MatchString(full) {
+		log.Printf("rearm: injected after model turn (%d chars)", len(full))
 		return st.emit(w, voiceRequestTag)
+	}
+	if st.closeConv {
+		log.Printf("rearm: stripped (goodbye/quiet requested)")
 	}
 	return nil
 }

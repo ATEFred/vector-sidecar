@@ -26,10 +26,11 @@ import (
 )
 
 type silenceGate struct {
-	mu        sync.Mutex
-	lastTalk  time.Time // last time we heard the CHILD actually speak
-	lastNudge time.Time
-	nextLine  int
+	mu          sync.Mutex
+	lastTalk    time.Time // last time we heard the CHILD actually speak
+	lastNudge   time.Time
+	nextLine    int
+	nextPresent int
 }
 
 var silences = &silenceGate{}
@@ -40,6 +41,14 @@ var silentNudges = []string{
 	"Beep boop... still listening. I am here when you are ready.",
 }
 
+// silentPresent: the minimum honest answer when the firmware demands one
+// but nobody is really talking (wake misfires, empty rooms, running kids).
+var silentPresent = []string{
+	"Hmm?",
+	"Yes? I am right here!",
+	"I am here, beep. What is up?",
+}
+
 // noteExchange marks that real speech just went through the proxy.
 func (g *silenceGate) noteExchange() {
 	g.mu.Lock()
@@ -47,29 +56,30 @@ func (g *silenceGate) noteExchange() {
 	g.mu.Unlock()
 }
 
-// reply picks the canned answer for a silent turn: "" means stay silent.
-func (g *silenceGate) reply(now time.Time) string {
-	if env("SILENT_NUDGE", "on") != "on" {
-		return ""
-	}
-	if hsBusy() {
-		return "" // a game is running: it owns the voice, stay out
-	}
+// reply picks the canned answer for a silent turn. It NEVER returns "":
+// the firmware reads a zero-content answer as an LLM failure and says
+// "There was an error getting a response from the L. L. M." (proven live
+// 2026-12-25 - exactly what the kids heard when a mic window caught no
+// speech). SILENCE IS NOT AN OPTION - only the flavor changes. The bool
+// says whether to re-arm the mic: only when a real conversation is live
+// (otherwise "Hmm?" + reopen = a loop of saying "Hmm?" to empty rooms).
+func (g *silenceGate) reply(now time.Time) (string, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if hsBusy() {
+		return "Shhh! A game is running, beep! I will answer right after!", false
+	}
 	engage := time.Duration(atoiDefault(env("SILENT_ENGAGE_MIN", "3"), 3)) * time.Minute
 	cooldown := time.Duration(atoiDefault(env("SILENT_NUDGE_MIN", "5"), 5)) * time.Minute
-	if now.Sub(g.lastTalk) > engage {
-		return "" // nobody was talking: wake misfire or empty room
+	if env("SILENT_NUDGE", "on") == "on" &&
+		now.Sub(g.lastTalk) <= engage && now.Sub(g.lastNudge) >= cooldown {
+		g.lastNudge = now
+		g.nextLine++
+		log.Printf("noaudio: engaged silence - nudging (cooldown %v)", cooldown)
+		return silentNudges[(g.nextLine-1)%len(silentNudges)], true
 	}
-	if now.Sub(g.lastNudge) < cooldown {
-		return "" // already invited them back recently; more silence
-	}
-	g.lastNudge = now
-	line := silentNudges[g.nextLine%len(silentNudges)]
-	g.nextLine++
-	log.Printf("noaudio: engaged silence - nudging (cooldown %v)", cooldown)
-	return line
+	g.nextPresent++
+	return silentPresent[(g.nextPresent-1)%len(silentPresent)], false
 }
 
 // isNonSpeechTranscript: Whisper sometimes transcribes the ROOM instead of
@@ -119,7 +129,13 @@ func isSilentChatReq(raw []byte) bool {
 // No NVR on pure silence: the conversation closes cleanly instead of looping
 // wake-window -> silence -> wake-window.
 func serveSilent(w http.ResponseWriter, raw []byte) {
-	serveAnswer(w, raw, silences.reply(time.Now()))
+	line, reArm := silences.reply(time.Now())
+	if reArm {
+		serveAnswer(w, raw, line) // invite a reply, then it's the kid's move
+		return
+	}
+	chain.spoke(line)
+	writeAnswer(w, raw, line) // one honest sentence, window closes cleanly
 }
 
 // servePureSilence closes a turn without speech and without re-arming the
