@@ -192,6 +192,27 @@ func glide(esn string, lw, rw int, d time.Duration) {
 	time.Sleep(200 * time.Millisecond)
 }
 
+// lowBatteryGate: hide-and-seek is a 2-4 minute game and the robot must be
+// AWAKE and driving to play it - a nearly-empty Vector sleeps between
+// interactions (which the family reads as "he never hears me"). Refuse
+// politely below this charge instead of keeling over mid-hunt.
+const lowBatteryPlayPct = 20
+
+// gameBatteryOk reports whether he can hunt now. Var for tests.
+var gameBatteryOk = func() (ok bool, estPct int) {
+	b, err := readBattery()
+	if err != nil {
+		return true, 100 // can't read: don't block the game over telemetry
+	}
+	if b.OnDock {
+		return false, b.EstPct // wheels are deaf on the dock; runHideSeek says it
+	}
+	if b.EstPct < lowBatteryPlayPct {
+		return false, b.EstPct
+	}
+	return true, b.EstPct
+}
+
 func runHideSeek(esn string) {
 	base := env("WIREPOD_URL", "http://wire-pod:8080")
 	defer func() {

@@ -157,6 +157,12 @@ func main() {
 						serveSilent(w, raw)
 						return
 					case reGameVoiceStart.MatchString(userText) && !hsBusy():
+						if ok, pct := gameBatteryOk(); !ok && !dockedNow() {
+							chain.note(userText)
+							log.Printf("game: refused, battery %d%%", pct)
+							serveLine(w, raw, "My battery is almost empty! Put me on my dock to charge, then we hunt. A tired seeker is a bad seeker.")
+							return
+						}
 						if err := StartHideSeek(); err == nil {
 							chain.note(userText) // real speech: chain resets
 							log.Printf("game: voice start via chat path (%q)", truncateStr(userText, 48))
