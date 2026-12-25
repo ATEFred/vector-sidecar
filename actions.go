@@ -252,6 +252,7 @@ func bodyBusy() bool {
 func StopAction() bool {
 	motion.mu.Lock()
 	defer motion.mu.Unlock()
+	bumpActEpoch() // queued model plans hear "stop!" too
 	if !motion.busy {
 		return false
 	}

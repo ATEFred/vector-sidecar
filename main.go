@@ -422,19 +422,22 @@ func (st *sseState) line(line string, w io.Writer) (bool, error) {
 // Inner-monologue leaks and (for answered look-questions) the theatrical
 // getImage command are screened here - the single choke point every spoken
 // word passes through. Pure command-tag emissions bypass the gate/diary.
-// Model body tags [act:...] are consumed here: stripped from speech and
-// fired as the real stunt (acttag.go) - the move starts while he talks.
+// Model action tags [act:...] are consumed here: stripped from speech and
+// executed as one sanitized plan (acttag.go) - moves start while he talks.
 func (st *sseState) emit(w io.Writer, text string) error {
 	text = repairTags(text)
-	var actIDs []string
 	if strings.Contains(strings.ToLower(text), "[act:") {
-		text, actIDs = actTagIDs(text)
-		for _, id := range actIDs {
+		var steps []motorStep
+		text, steps = actTags(text)
+		if len(steps) > 0 {
 			st.actFired = true
-			fireActTag(id)
+			fireActPlan(steps, "stream")
 		}
 		if text == "" {
-			return nil // the tag was the whole emission: nothing to say
+			if len(steps) == 0 {
+				return st.emit(w, actUnknownLine) // invented trick, no prose
+			}
+			return nil // the tags were the whole emission: nothing to say
 		}
 	}
 	if st.noGetImage {
@@ -685,13 +688,20 @@ func fixJSONBodyRetry(resp *http.Response, meta *reqMeta, replay func() (*http.R
 							changed = true
 						}
 						if strings.Contains(strings.ToLower(s), "[act:") {
-							if r, ids := actTagIDs(s); r != s || len(ids) > 0 {
-								for _, id := range ids {
-									fireActTag(id)
+							r, steps := actTags(s)
+							if r != s || len(steps) > 0 {
+								if len(steps) > 0 {
+									fireActPlan(steps, "json")
+								} else {
+									log.Printf("acttag: unknown-only tags stripped (json path)")
 								}
 								s = r
 								if s == "" {
-									s = actFallbackLine
+									if len(steps) > 0 {
+										s = actFallbackLine
+									} else {
+										s = actUnknownLine
+									}
 								}
 								m["content"] = s
 								changed = true
