@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math/rand"
 	"net/url"
 	"regexp"
 	"sync"
@@ -171,6 +172,26 @@ func sayHolding(esn, text string) {
 	time.Sleep(speechDuration(text))
 }
 
+// glide is ONE continuous drive, not a stutter of bursts (Maya: "4 small
+// movements instead of one long movement"). Capped at 4 s, responsive to
+// the game's abort flag every 250 ms, and whatever happens the final
+// wheel command is zero. Cliff/obstacle handling stays with the firmware.
+func glide(esn string, lw, rw int, d time.Duration) {
+	if d > 4*time.Second {
+		d = 4 * time.Second
+	}
+	_ = wheels(esn, lw, rw)
+	deadline := time.Now().Add(d)
+	for time.Now().Before(deadline) {
+		if hs.aborted() {
+			break
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	_ = wheels(esn, 0, 0)
+	time.Sleep(200 * time.Millisecond)
+}
+
 func runHideSeek(esn string) {
 	base := env("WIREPOD_URL", "http://wire-pod:8080")
 	defer func() {
@@ -203,6 +224,12 @@ func runHideSeek(esn string) {
 		return
 	}
 	log.Printf("hide-seek: behavior control acquired")
+	if dockedNow() {
+		// Wheels are deaf on the dock: a seeker that shuffles nowhere is
+		// worse than no game at all. Say it once, honestly, and stop.
+		sayHolding(esn, "I cannot hunt while parked on my dock! Pick me up and start the game again!")
+		return
+	}
 
 	names := mem.Names()
 	who := "my friend"
@@ -260,9 +287,7 @@ func runHideSeek(esn string) {
 				} else if sight.Side == "right" {
 					burst(esn, 50, -50, 500*time.Millisecond)
 				}
-				for stride := 0; stride < 2 && !hs.aborted(); stride++ {
-					burst(esn, 95, 95, 1000*time.Millisecond) // ~9 cm each
-				}
+				glide(esn, 95, 95, 2100*time.Millisecond) // one smooth stride, ~20 cm
 				if peekForChild().Child {
 					found = true
 					break
@@ -286,11 +311,10 @@ func runHideSeek(esn string) {
 			return
 		}
 
-		// Not this circle: WALK to a fresh lookout like a real seeker.
-		// One burst is clamped to 1.5 s (~15 cm), which was a laughable
-		// shuffle - a real seeker crosses the room. So: a chain of bursts
-		// with settle in between, abort-checked between strides; cliff and
-		// obstacle handling stay with the firmware.
+		// Not this circle: WALK to a fresh lookout like a real seeker -
+		// ONE long stride (no stutter) and a randomized swing to a NEW
+		// heading each time, so he roams the room instead of patrolling
+		// the same compass needle.
 		if hs.aborted() {
 			continue
 		}
@@ -302,12 +326,11 @@ func runHideSeek(esn string) {
 		default:
 			sayHolding(esn, "I know she is close... beep boop...")
 		}
-		strides := atoiDefault(env("GAME_REPOSITION_BURSTS", "4"), 4)
-		for s := 0; s < strides && !hs.aborted(); s++ {
-			burst(esn, 110, 110, 1400*time.Millisecond) // ~15 cm each, ~60 cm total
-		}
+		glideMs := atoiDefault(env("GAME_GLIDE_MS", "3500"), 3500)
+		glide(esn, 105, 105, time.Duration(glideMs)*time.Millisecond) // ~35 cm in one go
 		if !hs.aborted() {
-			turnInPlace(esn, 550) // new heading
+			swing := turnMs/2 + rand.Intn(turnMs)  // 0.5x..1.5x of a 90-degree turn
+			turnDir(esn, swing, rand.Intn(2) == 0) // ... in a random direction
 		}
 	}
 	sayHolding(esn, "You win, "+who+"! You are too good at hiding!")

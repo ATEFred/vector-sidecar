@@ -46,7 +46,11 @@ type bodyAction struct {
 	re     *regexp.Regexp
 	intros []string
 	outros []string
-	run    func(esn string, m *bodyMotion) bool
+	// needsWheels: firmware silently ignores wheel commands while the bot
+	// sits on his dock (lift/head still work) - the runner refuses loudly
+	// instead of narrating a move that never happens.
+	needsWheels bool
+	run         func(esn string, m *bodyMotion) bool
 }
 
 var bodyActions = []bodyAction{
@@ -69,7 +73,8 @@ var bodyActions = []bodyAction{
 		run: actArms,
 	},
 	{
-		ID: "explore",
+		ID:          "explore",
+		needsWheels: true,
 		re: regexp.MustCompile(`^` + politeLead +
 			`(?:go (?:and |out and |around and )?explor(?:e|ing)(?: around| (?:the |this )?(?:room|house|area|garden|outside))?` +
 			`|explor(?:e|ing)(?: around| (?:the |this )?(?:room|house|area|garden|outside))?` +
@@ -85,7 +90,8 @@ var bodyActions = []bodyAction{
 		run: actExplore,
 	},
 	{
-		ID: "dance",
+		ID:          "dance",
+		needsWheels: true,
 		re: regexp.MustCompile(`^` + politeLead +
 			`(?:dance|boogie|do the robot|do a dance|danza|balla|fai la danza)[!.]*$`),
 		intros: []string{
@@ -99,7 +105,8 @@ var bodyActions = []bodyAction{
 		run: actDance,
 	},
 	{
-		ID: "spin",
+		ID:          "spin",
+		needsWheels: true,
 		re: regexp.MustCompile(`^` + politeLead +
 			`(?:spin|twirl|turn)(?: around| your body| a circle)?(?: [a-z0-9]+ times?)?[!.]*$` +
 			`|^gira intorno|^fai una giravolta[!.]*$`),
@@ -139,7 +146,8 @@ var bodyActions = []bodyAction{
 		run:    actLookDown,
 	},
 	{
-		ID: "shake_head",
+		ID:          "shake_head",
+		needsWheels: true,
 		re: regexp.MustCompile(`^` + politeLead +
 			`(?:shake|waggle)(?: your| the)? head[!.]*$|^dondola(?: la)? testa[!.]*$`),
 		intros: []string{"Shaking my head very seriously. No? Okay, no."},
@@ -154,7 +162,8 @@ var bodyActions = []bodyAction{
 		run:    actNod,
 	},
 	{
-		ID: "come_here",
+		ID:          "come_here",
+		needsWheels: true,
 		re: regexp.MustCompile(`^` + politeLead +
 			`(?:come (?:here|over|to me)|vieni qui|avvicinati)[!.]*$`),
 		intros: []string{"On my way! Make room!"},
@@ -262,6 +271,13 @@ func (m *bodyMotion) run(a *bodyAction, intro string, speakIntro bool) {
 	}
 	// 2.0.1 renders SDK speech only while we hold control.
 	defer releaseControl(esn, base)
+	if a.needsWheels && dockedNow() {
+		line := "Bzzt - I am parked on my dock! My wheels do nothing down here. Pick me up first!"
+		speakHold(esn, base, line)
+		chain.spoke(line)
+		log.Printf("action %s: refused, robot is on dock", a.ID)
+		return
+	}
 	if speakIntro && m.cont() {
 		speakHold(esn, base, intro)
 		chain.spoke(intro)

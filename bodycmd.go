@@ -66,7 +66,7 @@ type motorPlan struct {
 }
 
 const motorSysPrompt = `You are the motor planner of Vector, a small wheeled toy robot. His body:
-- two drive wheels: {"a":"drive","l":-120..120,"r":-120..120,"ms":100..1500} speed in mm/s for milliseconds; both positive = forward, equal and opposite = spin in place
+- two drive wheels: {"a":"drive","l":-110..110,"r":-110..110,"ms":100..1500} speed in mm/s for milliseconds; both positive = forward, equal and opposite = spin in place
 - a lift arm (NOT a human arm): {"a":"lift","s":-1|0|1,"ms":100..2500} -1 down, 1 up, 0 stop
 - a head that only pitches: {"a":"head","s":-1|0|1,"ms":100..2000}
 - {"a":"wait","ms":100..1500} to pause
@@ -85,7 +85,7 @@ var motorMs = map[string][2]int{
 const (
 	motorMaxSteps    = 12
 	motorMaxTotalMs  = 20000
-	motorSpeedLimit  = 120 // same ceiling motion.go enforces
+	motorSpeedLimit  = 110 // same ceiling motion.go proves on this robot
 	motorSayMaxRunes = 160
 )
 
@@ -222,6 +222,12 @@ func motorAction(p *motorPlan) *bodyAction {
 	if d := strings.TrimSpace(p.Done); d != "" {
 		a.outros = []string{d}
 	}
+	for _, s := range p.Actions {
+		if s.A == "drive" {
+			a.needsWheels = true
+			break
+		}
+	}
 	return a
 }
 
@@ -241,6 +247,18 @@ func serveMotorOrder(w http.ResponseWriter, raw []byte, userText string) bool {
 		log.Printf("bodycmd: polite decline for %q", truncateStr(userText, 48))
 		serveLine(w, raw, plan.Say)
 		return true
+	}
+	// Docks swallow wheel commands silently: never promise a drive that
+	// cannot happen (live bug: "Zoomies engaged!" + zero motion + "Whoosh").
+	if dockedNow() {
+		for _, s := range plan.Actions {
+			if s.A == "drive" {
+				chain.note(userText)
+				log.Printf("bodycmd: on dock, drive refused for %q", truncateStr(userText, 48))
+				serveLine(w, raw, "I would love to, but I am parked on my dock and my wheels go nowhere down here! Pick me up first!")
+				return true
+			}
+		}
 	}
 	if err := StartAction(motorAction(plan), plan.Say, false); err != nil {
 		chain.note(userText)

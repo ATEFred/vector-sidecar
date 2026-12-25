@@ -15,9 +15,20 @@ import (
 
 // conservative limits: this thing plays next to a 6-year-old
 const (
-	maxWheelMMps = 120 // ~3x slower than full speed
+	// 110 mm/s is PROVEN to move this robot (hide-and-seek bursts); 120
+	// drove silently nowhere once (live 2026-12-25: "zoomies" served,
+	// wheels never turned). Never command an unproven speed.
+	maxWheelMMps = 110
 	maxBurst     = 1500 * time.Millisecond
 )
+
+// dockedNow reports whether he is sitting on his charger, where the
+// firmware IGNORES wheel commands (lift and head keep working - which is
+// how a "drive" order ends up narrated but never moved). Var for tests.
+var dockedNow = func() bool {
+	b, err := readBattery()
+	return err == nil && b.OnDock
+}
 
 func wheelClamp(v int) int {
 	if v > maxWheelMMps {

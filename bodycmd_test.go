@@ -66,7 +66,7 @@ func TestSanitizeMotorPlan(t *testing.T) {
 	if len(p.Actions) != 3 {
 		t.Fatalf("unknown action must be dropped, got %+v", p.Actions)
 	}
-	if p.Actions[0].L != 120 || p.Actions[0].R != -120 || p.Actions[0].Ms != 1500 {
+	if p.Actions[0].L != 110 || p.Actions[0].R != -110 || p.Actions[0].Ms != 1500 {
 		t.Errorf("drive not clamped: %+v", p.Actions[0])
 	}
 	if p.Actions[1].S != 1 || p.Actions[1].Ms != 2500 {
@@ -84,6 +84,32 @@ func TestSanitizeMotorPlan(t *testing.T) {
 	}
 	if len(wall.Actions) != 8 || total != 20000 {
 		t.Errorf("time budget not enforced: %d steps, %d ms", len(wall.Actions), total)
+	}
+}
+
+func TestRegistryWheelsFlags(t *testing.T) {
+	// Every stunt that moves wheels must be flagged, or the on-dock guard
+	// silently lets it promise motion the firmware will swallow.
+	want := map[string]bool{
+		"explore": true, "dance": true, "spin": true,
+		"come_here": true, "shake_head": true,
+		"arms": false, "high_five": false, "look_up": false,
+		"look_down": false, "nod": false,
+	}
+	for i := range bodyActions {
+		a := &bodyActions[i]
+		if w, ok := want[a.ID]; ok && a.needsWheels != w {
+			t.Errorf("%s: needsWheels=%v, want %v", a.ID, a.needsWheels, w)
+		}
+	}
+	// llm plans with a drive step inherit the flag.
+	p := &motorPlan{Say: "x", Actions: []motorStep{{A: "lift", S: 1, Ms: 500}, {A: "drive", L: 50, R: 50, Ms: 500}}}
+	if !motorAction(p).needsWheels {
+		t.Error("drive step must set needsWheels")
+	}
+	p2 := &motorPlan{Say: "x", Actions: []motorStep{{A: "head", S: 1, Ms: 500}}}
+	if motorAction(p2).needsWheels {
+		t.Error("head-only plan must not need wheels")
 	}
 }
 
