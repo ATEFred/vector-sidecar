@@ -22,6 +22,9 @@ func TestLooksPhysical(t *testing.T) {
 		"go ahead and spin in a circle",
 		"race as fast as you can. move forwards.",
 		"vroom vroom",
+		"find botley",
+		"search for your ball",
+		"cerca il dinosauro",
 	}
 	chatter := []string{
 		"how fast can you go",
@@ -38,6 +41,8 @@ func TestLooksPhysical(t *testing.T) {
 		"what happens if you spin",
 		"and then what happens",
 		"my dog runs fast",
+		"find out what stars are made of", // research request, not a drive
+		"cerca di stare zitto",            // "try to be quiet": idiom, not a search
 	}
 	for _, s := range orders {
 		if !looksPhysical(commandText(strings.ToLower(s))) {

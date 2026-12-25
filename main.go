@@ -357,6 +357,7 @@ type sseState struct {
 	noGetImage  bool            // answered look question: strip the photo-command ceremony
 	noReArm     bool            // chain gate tripped: strip re-arms, let the loop die
 	gate        metaGate        // drops model inner-monologue leaks from speech
+	actFired    bool            // answer carried an [act:...] body tag
 	spoke       bool            // any real (non-tag) content emitted
 	out         strings.Builder // exactly what the robot was told to say
 }
@@ -421,8 +422,21 @@ func (st *sseState) line(line string, w io.Writer) (bool, error) {
 // Inner-monologue leaks and (for answered look-questions) the theatrical
 // getImage command are screened here - the single choke point every spoken
 // word passes through. Pure command-tag emissions bypass the gate/diary.
+// Model body tags [act:...] are consumed here: stripped from speech and
+// fired as the real stunt (acttag.go) - the move starts while he talks.
 func (st *sseState) emit(w io.Writer, text string) error {
 	text = repairTags(text)
+	var actIDs []string
+	if strings.Contains(strings.ToLower(text), "[act:") {
+		text, actIDs = actTagIDs(text)
+		for _, id := range actIDs {
+			st.actFired = true
+			fireActTag(id)
+		}
+		if text == "" {
+			return nil // the tag was the whole emission: nothing to say
+		}
+	}
 	if st.noGetImage {
 		text = strings.TrimSpace(reGetImageTag.ReplaceAllString(text, " "))
 		if text == "" {
@@ -465,6 +479,7 @@ func (st *sseState) finalize(w io.Writer) error {
 	if st.passthrough {
 		return st.flushRaw(w)
 	}
+	st.pending = trimPartialActTag(st.pending)
 	full := st.acc.String()
 	// The child said bye/be quiet: strip any re-arm the model emitted and never add one.
 	if st.closeConv {
@@ -496,6 +511,13 @@ func (st *sseState) finalize(w io.Writer) error {
 	// Look question whose answer was only the stripped photo command.
 	if st.noGetImage && !st.spoke && strings.Contains(full, "getImage") {
 		if err := st.emit(w, imageShyLine); err != nil {
+			return err
+		}
+	}
+	// He obeyed with his body but said nothing: firmware treats silence as
+	// failure, so accompany the move with a beep-bop sentence.
+	if st.actFired && !st.spoke {
+		if err := st.emit(w, actFallbackLine); err != nil {
 			return err
 		}
 	}
@@ -661,6 +683,19 @@ func fixJSONBodyRetry(resp *http.Response, meta *reqMeta, replay func() (*http.R
 							m["content"] = r
 							s = r
 							changed = true
+						}
+						if strings.Contains(strings.ToLower(s), "[act:") {
+							if r, ids := actTagIDs(s); r != s || len(ids) > 0 {
+								for _, id := range ids {
+									fireActTag(id)
+								}
+								s = r
+								if s == "" {
+									s = actFallbackLine
+								}
+								m["content"] = s
+								changed = true
+							}
 						}
 						if meta != nil && meta.NoGetImage {
 							if t := reGetImageTag.ReplaceAllString(s, " "); t != s {
@@ -841,6 +876,7 @@ func injectNoThink(req *http.Request) *reqMeta {
 	injectMemoryNote(body)
 	injectVisionNote(body)
 	injectGoldenRule(body)
+	injectActNote(body)
 
 	out, err := json.Marshal(body)
 	if err != nil {

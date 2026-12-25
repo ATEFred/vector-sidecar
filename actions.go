@@ -108,11 +108,21 @@ var bodyActions = []bodyAction{
 		ID:          "spin",
 		needsWheels: true,
 		re: regexp.MustCompile(`^` + politeLead +
-			`(?:spin|twirl|turn)(?: around| your body| a circle)?(?: [a-z0-9]+ times?)?[!.]*$` +
-			`|^gira intorno|^fai una giravolta[!.]*$`),
+			`(?:spin|twirl)(?: around| your body| a circle)?(?: [a-z0-9]+ times?)?[!.]*$` +
+			`|^turn[!.]*$|^gira intorno|^fai una giravolta[!.]*$`),
 		intros: []string{"Spinning! Do not get dizzy, I already did."},
 		outros: []string{"Where was I. Slightly sideways now."},
 		run:    actSpin,
+	},
+	{
+		ID:          "turn_around",
+		needsWheels: true,
+		re: regexp.MustCompile(`^` + politeLead +
+			`(?:turn (?:yourself )?around|turn 180(?: degrees)?|pivot|u-?turn|do a (?:u-?turn|180|turn around))[!.]*$` +
+			`|^voltati|^girati (?:a 180|su te stesso)[!.]*$|^fa(?:i)?(?: il)? giro di 180[!.]*$`),
+		intros: []string{"Turning around! Scanning the other half of reality."},
+		outros: []string{"Whole new view. Same excellent robot."},
+		run:    actTurnAround,
 	},
 	{
 		ID:          "circle",
@@ -459,6 +469,13 @@ func actRace(esn string, m *bodyMotion) bool {
 	ms := atoiDefault(env("RACE_MS", "5000"), 5000)
 	mps := atoiDefault(env("RACE_MMPS", "110"), 110)
 	return driveSustain(esn, mps, mps, ms, m)
+}
+
+// actTurnAround: one smooth ~180-degree pivot ("turn around and look!").
+// turnDir ~90 deg per 1300 ms, so double the turn; keep-alive lives in burst().
+func actTurnAround(esn string, m *bodyMotion) bool {
+	turnMs := atoiDefault(env("GAME_TURN_MS", "1300"), 1300)
+	return driveSustain(esn, -90, 90, 2*turnMs, m)
 }
 
 func actSpin(esn string, m *bodyMotion) bool {

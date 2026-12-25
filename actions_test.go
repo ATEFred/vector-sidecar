@@ -27,7 +27,7 @@ func TestMatchAction(t *testing.T) {
 		"balla":                                "dance",
 		"spin around":                          "spin",
 		"twirl":                                "spin",
-		"turn around":                          "spin",
+		"turn":                                 "spin",
 		"look up":                              "look_up",
 		"please look down":                     "look_down",
 		"shake your head":                      "shake_head",
@@ -61,6 +61,12 @@ func TestMatchAction(t *testing.T) {
 		"vroom vroom":                          "race",
 		"fai la corsa":                         "race",
 		"partenza":                             "race",
+		"turn around":                          "turn_around",
+		"vector turn around":                   "turn_around",
+		"please turn yourself around":          "turn_around",
+		"do a u-turn":                          "turn_around",
+		"voltati":                              "turn_around",
+		"girati su te stesso":                  "turn_around",
 	}
 	misses := []string{
 		"tell me about space exploration",
