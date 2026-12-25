@@ -177,7 +177,7 @@ func main() {
 						log.Printf("action: stopped by voice (%q)", truncateStr(userText, 48))
 						serveLine(w, raw, "Okay, phew! Stopped. Just say the word.")
 						return
-					case bodyBusy() && matchAction(userText) != nil:
+					case bodyBusy() && (matchAction(userText) != nil || looksPhysical(userText)):
 						// A stunt while mid-stunt: never let the model
 						// improvise prose about why it cannot - acknowledge
 						// and hold. (Live bug: "lift your arms" arrived 24 s
@@ -185,11 +185,11 @@ func main() {
 						chain.note(userText)
 						serveLine(w, raw, "Hold on, I am right in the middle of a thing! Say stop and I am all yours.")
 						return
-					case hsBusy() && matchAction(userText) != nil:
+					case hsBusy() && (matchAction(userText) != nil || looksPhysical(userText)):
 						chain.note(userText)
 						serveLine(w, raw, "Shhh! Hide-and-seek! I will do it right after, promise.")
 						return
-					case faceBusy() && matchAction(userText) != nil:
+					case faceBusy() && (matchAction(userText) != nil || looksPhysical(userText)):
 						chain.note(userText)
 						serveLine(w, raw, "Eyes on the camera first - I am learning somebody's face! Arms after.")
 						return
@@ -204,6 +204,13 @@ func main() {
 								serveLine(w, raw, intro) // spoken by the
 								// conversation channel; the runner saves its
 								// voice for the outro and the motors.
+								return
+							}
+						}
+						// No scripted stunt covers it - ask the cortex to
+						// plan it instead of letting prose stand in for metal.
+						if looksPhysical(userText) {
+							if serveMotorOrder(w, raw, userText) {
 								return
 							}
 						}

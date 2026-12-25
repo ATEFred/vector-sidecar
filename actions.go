@@ -254,9 +254,10 @@ func (m *bodyMotion) run(a *bodyAction, intro string, speakIntro bool) {
 		return
 	}
 	if a.run(esn, m) && m.cont() {
-		outro := pickLine(a.outros)
-		speakHold(esn, base, outro)
-		chain.spoke(outro)
+		if outro := pickLine(a.outros); outro != "" {
+			speakHold(esn, base, outro)
+			chain.spoke(outro)
+		}
 	} else {
 		_ = wheels(esn, 0, 0)
 		log.Printf("action %s: stopped early", a.ID)

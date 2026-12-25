@@ -1,0 +1,255 @@
+// bodycmd.go: free-form physical orders - "move forwards as fast as you
+// can" - that no regex stunt registry will ever fully cover. The LLM
+// becomes the motor CORTEX (turns words into a tiny JSON plan plus the
+// spoken line) and this file is the SPINAL CORD: it validates and clamps
+// every step before a single motor moves. The model never talks to the
+// robot directly and never rambles prose about "not having a body".
+//
+// The plan schema is deliberately microscopic (drive/lift/head/wait):
+// small schemas get small, well-formed JSON even from small models, and
+// everything the firmware SDK offers fits inside it.
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"log"
+	"net/http"
+	"regexp"
+	"strings"
+	"time"
+)
+
+// ---------- trigger: is this turn a physical order at all? ----------
+//
+// The command must START (after the usual politeLead preambles) with a
+// motion verb, and must not be a question about motion: "move forward"
+// is an order, "how fast can you move?" is small talk that deserves the
+// model. The regex stunt fast path still wins when it matches (zero LLM
+// latency); this is the catch-all behind it.
+
+var reBodyCmd = regexp.MustCompile(`^` + politeLead +
+	`(?:mov(?:e|ing)|roll|drive|run|rush(?:es)?|hurried?|hurry|creep|zoom|speed up|scoot|go|back up|spin|twirl|rotat\w+|turn|advanc\w+|approach|chase|follow|catch|come (?:here|over|to)|shak\w+|wiggle|bounc\w+|hop|jump|nod|wave|part(?:y|ie)|lift|rais\w+|lower|stretch|flex|look (?:up|down|left|right|around)|tilt|muov[ia]\w*|muoviti|vai|vada|corri|scatt\w+|gir(?:e|ati|a)|rovolt\w+|rotol\w+|cammin\w+|alz\w+|abbass\w+|sal[tt]\w*|ball[ae]\w*)\b`)
+
+// reCmdIdiom: phrases that merely wear a motion verb ("go on!", "come
+// on") - checked against the remainder after the polite lead, so
+// "go ahead and drive" still counts (the lead eats "go ahead and ").
+// Questions need no list: the command regex must match a motion verb at
+// the START, and "how fast can you go" starts with "how".
+var reCmdIdiom = regexp.MustCompile(`^(?:go on|go ahead|come on|come in|turn on|turn off|look here|wait a second|go to sleep|go to bed)\b`)
+
+var reLeadOnly = regexp.MustCompile(`^` + politeLead)
+
+func looksPhysical(s string) bool {
+	if !reBodyCmd.MatchString(s) {
+		return false
+	}
+	rest := strings.TrimPrefix(s, reLeadOnly.FindString(s))
+	return !reCmdIdiom.MatchString(rest)
+}
+
+// ---------- the plan ----------
+
+type motorStep struct {
+	A  string `json:"a"`
+	L  int    `json:"l"`
+	R  int    `json:"r"`
+	S  int    `json:"s"`
+	Ms int    `json:"ms"`
+}
+
+type motorPlan struct {
+	Say     string      `json:"say"`
+	Done    string      `json:"done"`
+	Actions []motorStep `json:"actions"`
+}
+
+const motorSysPrompt = `You are the motor planner of Vector, a small wheeled toy robot. His body:
+- two drive wheels: {"a":"drive","l":-120..120,"r":-120..120,"ms":100..1500} speed in mm/s for milliseconds; both positive = forward, equal and opposite = spin in place
+- a lift arm (NOT a human arm): {"a":"lift","s":-1|0|1,"ms":100..2500} -1 down, 1 up, 0 stop
+- a head that only pitches: {"a":"head","s":-1|0|1,"ms":100..2000}
+- {"a":"wait","ms":100..1500} to pause
+Reply with EXACTLY one JSON object, no markdown, no prose:
+{"say":"<max 12 words, playful tiny-robot voice, same language as the request>","done":"<max 8 words said after finishing, or empty string>","actions":[...]}
+Max 8 actions. If the request is impossible for a wheeled robot with a small lift (jump, backflip, walk, grab, pick up, climb): {"say":"<short witty in-character decline>","done":"","actions":[]}.`
+
+// motorMs caps, per action type - trust nothing the model returns.
+var motorMs = map[string][2]int{
+	"drive": {100, 1500},
+	"lift":  {100, 2500},
+	"head":  {100, 2000},
+	"wait":  {100, 1500},
+}
+
+const (
+	motorMaxSteps    = 12
+	motorMaxTotalMs  = 20000
+	motorSpeedLimit  = 120 // same ceiling motion.go enforces
+	motorSayMaxRunes = 160
+)
+
+func clampInt(v, lo, hi int) int {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
+// sanitizePlan enforces the schema the prompt only requests: unknown
+// actions dropped, values clamped, steps and total time capped, the
+// spoken line always usable (firmware treats an empty reply as failure).
+func sanitizePlan(p *motorPlan) {
+	if len(p.Actions) > motorMaxSteps {
+		p.Actions = p.Actions[:motorMaxSteps]
+	}
+	kept := p.Actions[:0]
+	total := 0
+	for _, s := range p.Actions {
+		lim, ok := motorMs[s.A]
+		if !ok {
+			continue
+		}
+		s.Ms = clampInt(s.Ms, lim[0], lim[1])
+		if total+s.Ms > motorMaxTotalMs {
+			break // plan runs out of time budget: stop where we are
+		}
+		total += s.Ms
+		switch s.A {
+		case "drive":
+			s.L = clampInt(s.L, -motorSpeedLimit, motorSpeedLimit)
+			s.R = clampInt(s.R, -motorSpeedLimit, motorSpeedLimit)
+		default:
+			s.L, s.R = 0, 0
+			s.S = clampInt(s.S, -1, 1)
+		}
+		kept = append(kept, s)
+	}
+	p.Actions = kept
+	if r := []rune(p.Say); len(r) > motorSayMaxRunes {
+		p.Say = string(r[:motorSayMaxRunes])
+	}
+	if strings.TrimSpace(p.Say) == "" {
+		p.Say = "Motor circuits: lit. Watching this one closely!"
+	}
+	if r := []rune(p.Done); len(r) > 120 {
+		p.Done = string(r[:120])
+	}
+}
+
+// parseMotorPlan accepts what llama.cpp actually emits: bare JSON,
+// fenced JSON, or JSON buried in one sentence of chaff.
+func parseMotorPlan(content string) (*motorPlan, error) {
+	content = stripTags(content)
+	i, j := strings.Index(content, "{"), strings.LastIndex(content, "}")
+	if i < 0 || j <= i {
+		return nil, errBadUpstream
+	}
+	var p motorPlan
+	if json.Unmarshal([]byte(content[i:j+1]), &p) != nil {
+		return nil, errBadUpstream
+	}
+	sanitizePlan(&p)
+	return &p, nil
+}
+
+// planMotor asks gufo (the cortex) for a movement plan. ~1-5 s.
+func planMotor(order string) (*motorPlan, error) {
+	body := map[string]any{
+		"model":                env("MODEL", "Qwen3.8 Flash Next"),
+		"max_tokens":           400,
+		"temperature":          0.3,
+		"stream":               false,
+		"chat_template_kwargs": map[string]any{"enable_thinking": false},
+		"messages": []map[string]string{
+			{"role": "system", "content": motorSysPrompt},
+			{"role": "user", "content": order},
+		},
+	}
+	bb, _ := json.Marshal(body)
+	up := strings.TrimRight(env("UPSTREAM", "http://llm-server:8080"), "/") + "/v1/chat/completions"
+	client := &http.Client{Timeout: 12 * time.Second}
+	resp, err := client.Post(up, "application/json", bytes.NewReader(bb))
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	var out struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if json.Unmarshal(raw, &out) != nil || len(out.Choices) == 0 {
+		return nil, errBadUpstream
+	}
+	return parseMotorPlan(out.Choices[0].Message.Content)
+}
+
+// ---------- execution ----------
+
+// motorAction wraps a plan as a bodyAction: same runner, same stop
+// channel, same "always release control" guarantees as the regex stunts.
+func motorAction(p *motorPlan) *bodyAction {
+	a := &bodyAction{ID: "llm-motor", run: func(esn string, m *bodyMotion) bool {
+		for _, s := range p.Actions {
+			if !m.cont() {
+				return false
+			}
+			switch s.A {
+			case "drive":
+				burst(esn, s.L, s.R, time.Duration(s.Ms)*time.Millisecond)
+			case "lift":
+				liftSpeed(esn, s.S)
+				time.Sleep(time.Duration(s.Ms) * time.Millisecond)
+				liftSpeed(esn, 0)
+			case "head":
+				headSpeed(esn, s.S)
+				time.Sleep(time.Duration(s.Ms) * time.Millisecond)
+				headSpeed(esn, 0)
+			case "wait":
+				time.Sleep(time.Duration(s.Ms) * time.Millisecond)
+			}
+		}
+		_ = wheels(esn, 0, 0)
+		return m.cont()
+	}}
+	if d := strings.TrimSpace(p.Done); d != "" {
+		a.outros = []string{d}
+	}
+	return a
+}
+
+// serveMotorOrder handles one intercepted free-form physical command.
+// Returns true when the turn was served here (caller must not proxy).
+func serveMotorOrder(w http.ResponseWriter, raw []byte, userText string) bool {
+	plan, err := planMotor(userText)
+	if err != nil {
+		log.Printf("bodycmd: planner failed for %q: %v", truncateStr(userText, 48), err)
+		chain.note(userText)
+		serveLine(w, raw, "Bzzt. My motor planner jammed on that one. Say it shorter?")
+		return true
+	}
+	if len(plan.Actions) == 0 {
+		// The cortex declined (impossible trick): the decline is the reply.
+		chain.note(userText)
+		log.Printf("bodycmd: polite decline for %q", truncateStr(userText, 48))
+		serveLine(w, raw, plan.Say)
+		return true
+	}
+	if err := StartAction(motorAction(plan), plan.Say, false); err != nil {
+		chain.note(userText)
+		serveLine(w, raw, "Hold on, I am right in the middle of a thing! Say stop and I am all yours.")
+		return true
+	}
+	chain.note(userText)
+	log.Printf("bodycmd: %d step(s) for %q -> %q",
+		len(plan.Actions), truncateStr(userText, 48), truncateStr(plan.Say, 60))
+	serveLine(w, raw, plan.Say)
+	return true
+}
