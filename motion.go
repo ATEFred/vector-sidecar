@@ -53,7 +53,17 @@ func burst(esn string, lw, rw int, d time.Duration) {
 }
 
 // turnInPlace rotates; duration is calibrated on the real robot (GAME_TURN_MS).
-func turnInPlace(esn string, ms int) { burst(esn, 90, -90, time.Duration(ms)*time.Millisecond) }
+func turnInPlace(esn string, ms int) { turnDir(esn, ms, true) }
+
+// turnDir rotates cw (true = clockwise, matching turnInPlace) for ms.
+func turnDir(esn string, ms int, cw bool) {
+	d := time.Duration(ms) * time.Millisecond
+	if cw {
+		burst(esn, 90, -90, d)
+		return
+	}
+	burst(esn, -90, 90, d)
+}
 
 // --- battery -------------------------------------------------------------
 //
@@ -129,24 +139,30 @@ func readBattery() (batteryInfo, error) {
 	return b, nil
 }
 
+// speakHold speaks over SDK while the CALLER already holds behavior
+// control (and waits for the sentence to finish).
+func speakHold(esn, base, text string) error {
+	sayURL := base + "/api-sdk/say_text?serial=" + url.QueryEscape(esn) + "&text=" + url.QueryEscape(text)
+	resp, err := proClient.Get(sayURL)
+	if err != nil {
+		return fmt.Errorf("say_text: %w", err)
+	}
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+	resp.Body.Close()
+	if strings.Contains(strings.ToLower(string(body)), "error") {
+		return fmt.Errorf("say_text: %s", strings.TrimSpace(string(body)))
+	}
+	time.Sleep(speechDuration(text))
+	return nil
+}
+
 // robotSay takes behavior control, speaks, releases - the sequence proven
 // necessary on 2.0.1 (SDK speech is ignored without control).
 func robotSay(esn, base, text string) error {
 	if err := behaviorControl(esn, base); err != nil {
 		return err
 	}
-	sayURL := base + "/api-sdk/say_text?serial=" + url.QueryEscape(esn) + "&text=" + url.QueryEscape(text)
-	resp, err := proClient.Get(sayURL)
-	if err != nil {
-		releaseControl(esn, base)
-		return fmt.Errorf("say_text: %w", err)
-	}
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-	resp.Body.Close()
+	err := speakHold(esn, base, text)
 	releaseControl(esn, base)
-	if strings.Contains(strings.ToLower(string(body)), "error") {
-		return fmt.Errorf("say_text: %s", strings.TrimSpace(string(body)))
-	}
-	time.Sleep(speechDuration(text))
-	return nil
+	return err
 }

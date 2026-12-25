@@ -158,15 +158,34 @@ func main() {
 						return
 					case reGameVoiceStart.MatchString(userText) && !hsBusy():
 						if err := StartHideSeek(); err == nil {
+							chain.note(userText) // real speech: chain resets
 							log.Printf("game: voice start via chat path (%q)", truncateStr(userText, 48))
 							servePureSilence(w, raw) // the game announces itself
 							return
 						}
 					case hsBusy() && reGameVoiceStop.MatchString(userText):
 						StopGame()
+						chain.note(userText)
 						log.Printf("game: voice stop via chat path (%q)", truncateStr(userText, 48))
 						servePureSilence(w, raw) // the game says its own goodbye
 						return
+					case bodyBusy() && reActionStop.MatchString(userText):
+						StopAction()
+						chain.note(userText)
+						log.Printf("action: stopped by voice (%q)", truncateStr(userText, 48))
+						serveAnswer(w, raw, "Okay, phew! Stopped. Just say the word.")
+						return
+					case !bodyBusy() && !hsBusy() && !faceBusy():
+						// body commands: the model can only TALK about arms
+						// and exploring - the stunt script can actually do it.
+						if a := matchAction(userText); a != nil {
+							if err := StartAction(a); err == nil {
+								chain.note(userText)
+								log.Printf("action: %s via chat path (%q)", a.ID, truncateStr(userText, 48))
+								servePureSilence(w, raw) // the stunt announces itself
+								return
+							}
+						}
 					}
 				}
 				r.Body = io.NopCloser(bytes.NewReader(raw))
@@ -302,6 +321,7 @@ type sseState struct {
 	acc         strings.Builder // all raw content seen (bounded), for goodbye/NVR checks
 	closeConv   bool            // child said bye/be quiet: never re-arm the mic
 	noGetImage  bool            // answered look question: strip the photo-command ceremony
+	noReArm     bool            // chain gate tripped: strip re-arms, let the loop die
 	gate        metaGate        // drops model inner-monologue leaks from speech
 	spoke       bool            // any real (non-tag) content emitted
 	out         strings.Builder // exactly what the robot was told to say
@@ -375,6 +395,15 @@ func (st *sseState) emit(w io.Writer, text string) error {
 			return nil // the stripped command is spoken by our fresh caption instead
 		}
 	}
+	if st.noReArm && !st.closeConv {
+		// chain gate tripped: the model may still beg for the mic - deny.
+		if t := stripVoiceRequest(text); t != text {
+			text = t
+			if text == "" {
+				return nil
+			}
+		}
+	}
 	if !rePureTag.MatchString(text) {
 		text = st.gate.filter(text)
 		if strings.TrimSpace(text) == "" {
@@ -436,7 +465,7 @@ func (st *sseState) finalize(w io.Writer) error {
 			return err
 		}
 	}
-	if forceConv && len(full) > 0 &&
+	if forceConv && !st.noReArm && len(full) > 0 &&
 		!strings.Contains(full, "newVoiceRequest") &&
 		!reGoodbye.MatchString(full) {
 		return st.emit(w, voiceRequestTag)
@@ -483,6 +512,7 @@ func fixSSEBodyRetry(src io.ReadCloser, meta *reqMeta, replay func() (*http.Resp
 			if meta != nil {
 				st.closeConv = meta.Close
 				st.noGetImage = meta.NoGetImage
+				st.noReArm = meta.ChainClosed
 			}
 			done, readErr, writeErr := pumpStream(body, st, pw)
 			_ = body.Close()
@@ -508,6 +538,8 @@ func fixSSEBodyRetry(src io.ReadCloser, meta *reqMeta, replay func() (*http.Resp
 					rec = st.acc.String()
 				}
 				mem.Record(meta.UserText, rec)
+				chain.spoke(rec) // echo detector: his own voice must not
+				// read as "the child answered"
 			}
 			return
 		}
@@ -609,6 +641,13 @@ func fixJSONBodyRetry(resp *http.Response, meta *reqMeta, replay func() (*http.R
 								s = t
 								changed = true
 							}
+						} else if meta != nil && meta.ChainClosed {
+							// chain gate tripped: deny the mic, kill the loop.
+							if t := stripVoiceRequest(s); t != s {
+								m["content"] = t
+								s = t
+								changed = true
+							}
 						} else if forceConv && key == "message" && !strings.Contains(s, "newVoiceRequest") && !reGoodbye.MatchString(s) {
 							m["content"] = s + " " + voiceRequestTag
 							changed = true
@@ -623,6 +662,7 @@ func fixJSONBodyRetry(resp *http.Response, meta *reqMeta, replay func() (*http.R
 	}
 	if meta != nil && botText != "" {
 		mem.Record(meta.UserText, botText)
+		chain.spoke(botText)
 	}
 	if !changed {
 		resp.Body = io.NopCloser(bytes.NewReader(raw))
@@ -647,7 +687,11 @@ const (
 	// replacement used when FORCE_CONVERSATION=true: the model may then
 	// end answers with {{newVoiceRequest||now}}, which wire-pod executes as
 	// AppIntent knowledge_question, re-arming the mic without a wake word.
-	noteForcedConv = "NOTE: You are in 'conversation' mode. This robot is having an ongoing conversation with the user: at the VERY END of every response, even if you did not ask a question, add {{newVoiceRequest||now}} so his microphone stays open. Asking a short friendly follow-up question is encouraged. Only when the user says goodbye, asks you to stop, or asks you to sleep, reply with a warm goodbye and do NOT use newVoiceRequest."
+	// Christmas-morning lesson: demanding a re-arm after EVERY answer plus
+	// an "encouraged" question every turn turned noise echoes into an
+	// endless interrogation - the chain gate (chatter.go) now caps that,
+	// and this note asks for restraint on its own too.
+	noteForcedConv = "NOTE: You are in 'conversation' mode and the microphone CAN stay open. Keep it natural: MOST of your replies are short statements with NO question. Use {{newVoiceRequest||now}} at the very end ONLY while you are actively trading words with her and she is clearly about to answer right away; leave it out when she is quiet, thinking, or the topic has wrapped up. If she goes silent, says goodbye, asks you to stop, or asks you to sleep, reply warmly WITHOUT newVoiceRequest and let the conversation rest."
 	// wire-pod's native (softer) KG conversation note - upgraded too, so
 	// re-armed follow-up turns keep chaining until a natural end.
 	noteKGConv = "NOTE: You are in 'conversation' mode. If you ask the user a question near the end of your response, you MUST use newVoiceRequest. If you decide to end the conversation, you should not use it."
@@ -736,6 +780,9 @@ func injectNoThink(req *http.Request) *reqMeta {
 	if strings.TrimSpace(userText) != "" {
 		silences.noteExchange()
 	}
+	// chain gate: was THIS turn's user text real speech? A run of weak
+	// turns (echo, filler) strips the mic re-arm from the answer.
+	chain.note(userText)
 	// "What do you see?" -> take a silent glance NOW so the model answers
 	// from a fresh caption instead of firing the countdown getImage command.
 	lookIntent := reLookIntent.MatchString(userText)
@@ -743,7 +790,7 @@ func injectNoThink(req *http.Request) *reqMeta {
 		vis.PeekForQuestion()
 	}
 	meta := &reqMeta{UserText: userText, Close: isCloseIntent(userText),
-		NoGetImage: lookIntent && vis.Block() != ""}
+		NoGetImage: lookIntent && vis.Block() != "", ChainClosed: !chain.mayReArm()}
 	ctk, _ := body["chat_template_kwargs"].(map[string]any)
 	if ctk == nil {
 		ctk = map[string]any{}

@@ -108,6 +108,7 @@ func serveAnswer(w http.ResponseWriter, raw []byte, text string) {
 	}
 	if text != "" {
 		text += " " + voiceRequestTag // invite a reply, then it's the kid's move
+		chain.spoke(text)
 	}
 	if !stream {
 		resp := map[string]any{

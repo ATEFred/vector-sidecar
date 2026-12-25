@@ -118,6 +118,11 @@ type reqMeta struct {
 	// sidecar peek just answered: the theatrical {{getImage}} command
 	// (3-2-1 countdown + shutter) is stripped from the reply.
 	NoGetImage bool
+	// ChainClosed is true when the chain gate (chatter.go) detected weak
+	// turns (filler/echo) piling up: the answer then gets every mic
+	// re-arm stripped so the loop dies and the wake word works again.
+	// Zero value (false) = normal, re-arm allowed.
+	ChainClosed bool
 	// retryBody keeps the rewritten request so the stream can be silently
 	// re-issued if upstream dies before the child hears a single word.
 	retryBody []byte

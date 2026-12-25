@@ -160,6 +160,35 @@ func handleGameStatus(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, map[string]any{"running": running, "status": status})
 }
 
+// handleAction runs one body stunt by id (explore, arms, dance, spin...).
+func handleAction(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	for i := range bodyActions {
+		if bodyActions[i].ID != id {
+			continue
+		}
+		if hsBusy() || faceBusy() {
+			http.Error(w, "a game or face lesson is running - stop it first", http.StatusConflict)
+			return
+		}
+		if err := StartAction(&bodyActions[i]); err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		writeJSON(w, map[string]any{"ok": true, "msg": id + " started - he announces it himself"})
+		return
+	}
+	http.Error(w, "unknown action", http.StatusNotFound)
+}
+
+func handleActionStop(w http.ResponseWriter, _ *http.Request) {
+	if !StopAction() {
+		writeJSON(w, map[string]any{"ok": true, "msg": "nothing was running"})
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "msg": "stunt stopped - wheels off, control released"})
+}
+
 func adminMux() *http.ServeMux {
 	mux := http.NewServeMux()
 	// The page itself is public (no secrets in static HTML); it shows a token
@@ -190,6 +219,11 @@ func adminMux() *http.ServeMux {
 	mux.HandleFunc("GET /api/game/stop", adminGuard(handleGameStop))
 	mux.HandleFunc("POST /api/game/hide-seek", adminGuard(handleGameStart))
 	mux.HandleFunc("POST /api/game/stop", adminGuard(handleGameStop))
+	// Body stunts (Dad test buttons for the same verbs Maya can say).
+	mux.HandleFunc("GET /api/action/stop", adminGuard(handleActionStop))
+	mux.HandleFunc("POST /api/action/stop", adminGuard(handleActionStop))
+	mux.HandleFunc("GET /api/action/{id}", adminGuard(handleAction))
+	mux.HandleFunc("POST /api/action/{id}", adminGuard(handleAction))
 	mux.HandleFunc("GET /api/battery", adminGuard(func(w http.ResponseWriter, _ *http.Request) {
 		b, err := readBattery()
 		if err != nil {
@@ -325,6 +359,13 @@ const adminHTML = `<!doctype html>
     <button onclick="peek()">&#128065; Take a look NOW</button>
     <button onclick="startSeek()">&#129351; Play hide-and-seek</button>
     <button class="bad" onclick="stopGame()">Stop game</button>
+  </div>
+  <div class="bar">
+    <button onclick="stunt('explore')">&#128640; Explore</button>
+    <button onclick="stunt('arms')">&#9997;&#65039; Lift arms</button>
+    <button onclick="stunt('dance')">&#128378; Dance</button>
+    <button onclick="stunt('spin')">&#127744; Spin</button>
+    <button class="bad" onclick="stopStunt()">Stop stunt</button>
   </div>
   <p class="muted" id="vis">eyes: &hellip;</p>
   <p class="muted" id="game">game: idle</p>
@@ -475,6 +516,16 @@ function startSeek() {
 function stopGame() {
   req('/api/game/stop', { method: 'POST' })
     .then(function (r) { toast(r.msg); pollGame(); })
+    .catch(function (e) { toast('stop failed: ' + e.message, 1); });
+}
+function stunt(id) {
+  req('/api/action/' + id, { method: 'POST' })
+    .then(function (r) { toast(r.msg); })
+    .catch(function (e) { toast('stunt failed: ' + e.message, 1); });
+}
+function stopStunt() {
+  req('/api/action/stop', { method: 'POST' })
+    .then(function (r) { toast(r.msg); })
     .catch(function (e) { toast('stop failed: ' + e.message, 1); });
 }
 function pollGame() {

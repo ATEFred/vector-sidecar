@@ -40,6 +40,9 @@ type proactive struct {
 	lastWhy  string    // last suppress reason (logged on change)
 	dayKey   string
 	dayCount int
+	// unanswered counts fires that got no real reply: the gap doubles
+	// (up to 4x) so a robot nobody answers does not become a parrot.
+	unanswered int
 }
 
 var proClient = &http.Client{Timeout: 15 * time.Second}
@@ -61,6 +64,23 @@ func (p *proactive) NoteSeen() {
 	p.mu.Lock()
 	p.lastAsk = time.Now()
 	p.mu.Unlock()
+}
+
+// noteAnswered records REAL words from the child (chain gate): any
+// unanswered-fire backoff resets the moment she actually talks.
+func (p *proactive) noteAnswered() {
+	p.mu.Lock()
+	p.unanswered = 0
+	p.mu.Unlock()
+}
+
+// effectiveGap doubles per unanswered question, capped at 4x: he asks
+// again sooner when he gets an answer, much later when nobody is there.
+func effectiveGap(minGap time.Duration, unanswered int) time.Duration {
+	if unanswered > 2 {
+		unanswered = 2
+	}
+	return minGap << unanswered
 }
 
 // Status summarizes the scheduler for the admin console.
@@ -113,11 +133,13 @@ func (p *proactive) Run() {
 		if dayKey != p.dayKey {
 			p.dayKey, p.dayCount = dayKey, 0
 		}
-		ok, why := decide(now, p.enabled, p.windowLo, p.windowHi, p.idleGap, p.minGap,
+		ok, why := decide(now, p.enabled, p.windowLo, p.windowHi, p.idleGap,
+			effectiveGap(p.minGap, p.unanswered),
 			p.maxPerDay, p.lastAsk, p.lastFire, p.dayCount)
 		if ok {
 			p.lastFire = now
 			p.dayCount++
+			p.unanswered++
 		}
 		// visibility: log whenever the suppress reason changes (quiet otherwise)
 		if !ok && why != p.lastWhy {
@@ -208,6 +230,7 @@ func (p *proactive) fire() error {
 	}
 	// let the sentence finish playing before touching his state again
 	time.Sleep(speechDuration(q))
+	chain.spoke(q) // his question echoing back must not count as "she answered"
 
 	releaseControl(esn, base)
 	spoken = true

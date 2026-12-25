@@ -127,7 +127,8 @@ func (f *faceTrainer) Learn(name string) {
 		f.busy = false
 		faces.mu.Unlock()
 	}()
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	// room for two full sweeps plus the wake/grab ceremony
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
 	defer cancel()
 
 	esn, err := activeESN()
@@ -207,22 +208,67 @@ func (f *faceTrainer) Learn(name string) {
 		}
 	}
 
-	if _, err := cli.FindFaces(ctx, &vectorpb.FindFacesRequest{}); err != nil {
-		f.fail(fmt.Errorf("FindFaces: %w", err))
-		return
+	budget := time.Duration(atoiDefault(env("FACE_ENROLL_S", "150"), 150)) * time.Second
+	sweeps := atoiDefault(env("FACE_SWEEPS", "2"), 2)
+	for sweep := 1; sweep <= sweeps; sweep++ {
+		done, started := f.scanOnce(ctx, cli, seenCh, name, named, sayNow, budget)
+		if done {
+			return
+		}
+		if started {
+			break // the ceremony itself ran out: a second SetFaceToEnroll helps nobody
+		}
+		if sweep < sweeps {
+			f.setStatus("second sweep - have her CROUCH to camera height, ~40 cm, move slowly")
+			sayNow("Let's try again. Crouch down low so your face is right at my camera, and hold super still.")
+			for { // drop stale sightings from the dead sweep
+				select {
+				case _, open := <-seenCh:
+					if !open {
+						f.fail(fmt.Errorf("event stream ended between sweeps"))
+						return
+					}
+					continue
+				default:
+				}
+				break
+			}
+		}
 	}
+	f.fail(fmt.Errorf("no steady face inside %v - lighting? distance? crouch to camera height?",
+		time.Duration(sweeps)*budget))
+}
+
+// scanOnce runs one FindFaces sweep and the enrollment ceremony. Live
+// lesson from Maya's failed session: FindFaces BLOCKS until it sees a face
+// (or ~4 minutes pass) - reading sightings only AFTER it returns burned
+// whole timeouts waiting for events that were queued the entire time. The
+// RPC now runs in the background while sightings, coaching ticks and
+// verify polls share the select. Returns (enrolled, ceremonyStarted);
+// "started" tells the caller a second sweep is futile.
+func (f *faceTrainer) scanOnce(ctx context.Context, cli vectorpb.ExternalInterfaceClient,
+	seenCh <-chan int32, name string, named map[int32]bool, sayNow func(string),
+	budget time.Duration) (bool, bool) {
+
+	findErr := make(chan error, 1)
+	go func() {
+		_, err := cli.FindFaces(ctx, &vectorpb.FindFacesRequest{})
+		findErr <- err
+	}()
 
 	enrolling := false
-	deadline := time.Now().Add(90 * time.Second)
-	for time.Now().Before(deadline) {
+	var enrollDeadline time.Time
+	deadline := time.Now().Add(budget)
+	ticks := 0
+	for {
 		select {
 		case id, ok := <-seenCh:
 			if !ok {
 				if enrolling {
-					continue // event stream closed during ceremony: verify loop still runs
+					seenCh = nil // stream died mid-ceremony: verify loop goes on
+					continue
 				}
-				f.fail(fmt.Errorf("event stream ended during the scan"))
-				return
+				return false, false
 			}
 			if enrolling {
 				continue // extra sightings during ceremony: ignore
@@ -250,11 +296,18 @@ func (f *faceTrainer) Learn(name string) {
 				SaveToRobot: true,
 				SayName:     true,
 			}); err != nil {
-				f.fail(fmt.Errorf("SetFaceToEnroll: %w", err))
-				return
+				f.setStatus(fmt.Sprintf("enroll attempt failed (%v) - retrying the sweep", err))
+				return false, false
 			}
 			enrolling = true
+			enrollDeadline = time.Now().Add(budget) // the ceremony gets its own window
 			f.setStatus("enrolling " + name + " - stay still until he says hello")
+		case err := <-findErr:
+			findErr = nil // one-shot: keep going on events and ticks
+			if err != nil && !enrolling {
+				f.setStatus(fmt.Sprintf("sweep ended (%v) - trying once more", err))
+				return false, false
+			}
 		case <-time.After(3 * time.Second):
 			if enrolling {
 				// keep the body planted while the ceremony scans
@@ -264,21 +317,29 @@ func (f *faceTrainer) Learn(name string) {
 				if done := f.verify(name, cli); done {
 					sayNow("Hello " + name + "! I know your face now.")
 					cli.EnableFaceDetection(context.Background(), &vectorpb.EnableFaceDetectionRequest{Enable: false})
-					return
+					return true, true
+				}
+				if time.Now().After(enrollDeadline) {
+					return false, true // a long, steady ceremony that still never committed
 				}
 				continue
 			}
-			f.setStatus("still searching - move slowly into his view (~40 cm, lit)")
+			if !time.Now().Before(deadline) {
+				return false, false // sweep window over
+			}
+			ticks++
+			switch ticks {
+			case 8: // ~24 s without a face: coach the kid-height problem
+				sayNow("Come closer! And crouch down, so your face is right at my camera height.")
+			case 20: // ~60 s: last practical advice
+				sayNow("Hmm, I cannot see a face. Make sure the light is on your face, and hold very still.")
+			default:
+				f.setStatus("still searching - move slowly into his view (~40 cm, lit, crouch low)")
+			}
+		case <-ctx.Done():
+			return false, enrolling
 		}
 	}
-	if enrolling {
-		if done := f.verify(name, cli); done {
-			sayNow("Hello " + name + "! I know your face now.")
-			cli.EnableFaceDetection(context.Background(), &vectorpb.EnableFaceDetectionRequest{Enable: false})
-			return
-		}
-	}
-	f.fail(fmt.Errorf("no steady face inside 90s - lighting? distance? camera height?"))
 }
 
 // verify polls RequestEnrolledNames (the ceremony outlives old assumptions).
@@ -323,6 +384,10 @@ func (f *faceTrainer) Start(name string) error {
 	if hsBusy() {
 		faces.mu.Unlock()
 		return fmt.Errorf("a game is running - stop it first")
+	}
+	if bodyBusy() {
+		faces.mu.Unlock()
+		return fmt.Errorf("he is mid-stunt - say stop first")
 	}
 	f.busy, f.status, f.lastErr = true, "starting...", ""
 	faces.mu.Unlock()
