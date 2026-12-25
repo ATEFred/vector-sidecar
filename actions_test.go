@@ -77,3 +77,38 @@ func TestActionStopRegex(t *testing.T) {
 		}
 	}
 }
+
+// Whisper writes what it hears: trailing addressees ("victor"), commas and
+// question marks. The live bug: "can you dance, victor?" sailed past every
+// stunt regex and the model rambled about not having feet.
+func TestVocativeTails(t *testing.T) {
+	cases := map[string]string{
+		"can you dance, victor?":     "dance",
+		"dance!":                     "dance",
+		"hey victor can you dance":   "dance",
+		"go explore, vector.":        "explore",
+		"spin around please":         "spin",
+		"come here, victor please!":  "come_here",
+		"stop it, vector":            "stop",
+		"victor, lift your arms up?": "arms",
+	}
+	for phrase, want := range cases {
+		norm := commandText(phrase)
+		if want == "stop" {
+			if !reActionStop.MatchString(norm) {
+				t.Errorf("reActionStop should match %q (norm %q)", phrase, norm)
+			}
+			continue
+		}
+		a := matchAction(norm)
+		if a == nil || a.ID != want {
+			t.Errorf("%q -> norm %q -> %+v, want %s", phrase, norm, a, want)
+		}
+	}
+	// Prose must stay prose even after tail-stripping.
+	for _, s := range []string{"how old are you?", "tell me about your day, vector please"} {
+		if a := matchAction(commandText(s)); a != nil {
+			t.Errorf("prose %q must not match stunt %s", s, a.ID)
+		}
+	}
+}

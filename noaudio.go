@@ -72,6 +72,34 @@ func (g *silenceGate) reply(now time.Time) string {
 	return line
 }
 
+// isNonSpeechTranscript: Whisper sometimes transcribes the ROOM instead of
+// words - "(door creaks)", "[music]", "♪ ♪" - and one classic silence
+// hallucination. Those are silent turns wearing a disguise: sending them to
+// the model invites confabulation ("A door! Did someone arrive?").
+func isNonSpeechTranscript(s string) bool {
+	s = strings.TrimSpace(strings.ToLower(s))
+	if s == "" {
+		return true
+	}
+	if strings.HasPrefix(s, "♪") || strings.HasSuffix(s, "♪") {
+		return true
+	}
+	if s == "thanks for watching" || s == "thanks for watching!" {
+		return true
+	}
+	s = strings.Trim(s, ".!?… ")
+	if len(s) >= 3 && (s[0] == '(' || s[0] == '[') {
+		closer := ')'
+		if s[0] == '[' {
+			closer = ']'
+		}
+		if s[len(s)-1] == byte(closer) {
+			return true
+		}
+	}
+	return false
+}
+
 // isSilentChatReq reports true for chat-completion requests whose latest user
 // message is empty/whitespace: the signature of intent_system_noaudio.
 // Anything unparseable is NOT silent - it flows on to the normal pipeline.
@@ -83,7 +111,7 @@ func isSilentChatReq(raw []byte) bool {
 	if _, ok := body["messages"]; !ok {
 		return false
 	}
-	return strings.TrimSpace(extractUserText(body)) == ""
+	return isNonSpeechTranscript(extractUserText(body))
 }
 
 // serveSilent answers a silent turn without touching the model, matching the

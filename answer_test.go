@@ -6,6 +6,23 @@ import (
 	"testing"
 )
 
+func TestNonSpeechTranscripts(t *testing.T) {
+	non := []string{"", "(door creaks)", "[music]", "(laughs)", "(static)", "♪ ♪",
+		"thanks for watching", "(soft thud)."}
+	speech := []string{"dance", "vector can you dance", "(is this) a real question",
+		"thank you", "open (the) box please"}
+	for _, s := range non {
+		if !isNonSpeechTranscript(s) {
+			t.Errorf("should be non-speech: %q", s)
+		}
+	}
+	for _, s := range speech {
+		if isNonSpeechTranscript(s) {
+			t.Errorf("should be speech: %q", s)
+		}
+	}
+}
+
 // The firmware calls any zero-content answer an LLM failure and speaks an
 // error line - so every intercepted reply must carry a real sentence, and
 // stunt-ish replies must NOT re-arm the mic mid-stunt.

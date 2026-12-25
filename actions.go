@@ -18,13 +18,28 @@ import (
 	"math/rand"
 	"net/url"
 	"regexp"
+	"strings"
 	"sync"
 	"time"
 )
 
 // politeLead swallows "hey vector can you please..." preambles. The bare
-// name counts too: the mic often transcribes just "vector ...".
-const politeLead = `(?:(?:hey )?vector[,!]? |ok(?:ay)?[,!]? |please[,!]? |can you[,!]? |could you[,!]? |will you[,!]? |go ahead and |now[,!]? |let'?s |that |and |so )*`
+// name counts too: the mic often transcribes just "vector ...". Whisper
+// spells the name several ways ("can you dance, victor?"), so all near
+// spellings ride along.
+const politeLead = `(?:(?:hey )?(?:vector|victor|vitor|viktor)[,!]? |ok(?:ay)?[,!]? |please[,!]? |can you[,!]? |could you[,!]? |will you[,!]? |go ahead and |now[,!]? |let'?s |that |and |so )*`
+
+// commandText strips trailing addressees and pleasantries that Whisper's
+// punctuation made literal: "can you dance, victor?" must match the same
+// regex as "dance". Applied once to userText before any intercept matching.
+var reVocative = regexp.MustCompile(
+	`(?:[,.!]?\s+(?:vector|victor|vitor|viktor|please|for me|now|allora|adesso))+[,.!?…\s]*$`)
+
+func commandText(s string) string {
+	s = strings.TrimRight(strings.TrimSpace(s), ".!?…")
+	s = reVocative.ReplaceAllString(s, "")
+	return strings.TrimRight(strings.TrimSpace(s), ".!?…")
+}
 
 type bodyAction struct {
 	ID     string

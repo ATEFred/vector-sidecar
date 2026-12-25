@@ -151,9 +151,9 @@ func main() {
 			if err == nil {
 				var body map[string]any
 				if json.Unmarshal(raw, &body) == nil {
-					userText := strings.ToLower(strings.TrimSpace(extractUserText(body)))
+					userText := commandText(strings.ToLower(strings.TrimSpace(extractUserText(body))))
 					switch {
-					case userText == "":
+					case isNonSpeechTranscript(userText):
 						serveSilent(w, raw)
 						return
 					case reGameVoiceStart.MatchString(userText) && !hsBusy():
