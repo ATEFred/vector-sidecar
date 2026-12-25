@@ -22,8 +22,9 @@ import (
 	"time"
 )
 
-// politeLead swallows "hey vector can you please..." preambles.
-const politeLead = `(?:hey vector[,!]? |ok(?:ay)?[,!]? |please[,!]? |can you[,!]? |could you[,!]? |will you[,!]? |go ahead and |now[,!]? |let'?s )*`
+// politeLead swallows "hey vector can you please..." preambles. The bare
+// name counts too: the mic often transcribes just "vector ...".
+const politeLead = `(?:(?:hey )?vector[,!]? |ok(?:ay)?[,!]? |please[,!]? |can you[,!]? |could you[,!]? |will you[,!]? |go ahead and |now[,!]? |let'?s )*`
 
 type bodyAction struct {
 	ID     string
@@ -37,7 +38,8 @@ var bodyActions = []bodyAction{
 	{
 		ID: "arms",
 		re: regexp.MustCompile(`^` + politeLead +
-			`(?:lift|raise|move|wave|wiggle|show(?: me)?)(?: (?:your|the|both|ur|yo))?(?: (?:two|little))? arms?(?: up| high)?[!.]*$` +
+			`(?:lift|raise|move|wave|wiggle|show(?: me)?|put)(?: up)?(?: (?:your|the|both|ur|yo))?(?: (?:two|little))? arms?(?: up| high)?[!.]*$` +
+			`|^arms? (?:up|high)[!.]*$` +
 			`|^show(?: me)? (?:your |ur )?arms?[!.]*$` +
 			`|^alza(?: mi)?(?: (?:le|gli|il|tue|tuoi))? bracci(?:a|o)[!.]*$` +
 			`|^muovi(?: mi)?(?: (?:le|tue))? braccia[!.]*$`),

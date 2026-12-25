@@ -175,6 +175,22 @@ func main() {
 						log.Printf("action: stopped by voice (%q)", truncateStr(userText, 48))
 						serveAnswer(w, raw, "Okay, phew! Stopped. Just say the word.")
 						return
+					case bodyBusy() && matchAction(userText) != nil:
+						// A stunt while mid-stunt: never let the model
+						// improvise prose about why it cannot - acknowledge
+						// and hold. (Live bug: "lift your arms" arrived 24 s
+						// into the explore run and fell through to the LLM.)
+						chain.note(userText)
+						serveAnswer(w, raw, "Hold on, I am right in the middle of a thing! Say stop and I am all yours.")
+						return
+					case hsBusy() && matchAction(userText) != nil:
+						chain.note(userText)
+						serveAnswer(w, raw, "Shhh! Hide-and-seek! I will do it right after, promise.")
+						return
+					case faceBusy() && matchAction(userText) != nil:
+						chain.note(userText)
+						serveAnswer(w, raw, "Eyes on the camera first - I am learning somebody's face! Arms after.")
+						return
 					case !bodyBusy() && !hsBusy() && !faceBusy():
 						// body commands: the model can only TALK about arms
 						// and exploring - the stunt script can actually do it.
