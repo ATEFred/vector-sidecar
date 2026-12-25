@@ -115,6 +115,40 @@ var bodyActions = []bodyAction{
 		run:    actSpin,
 	},
 	{
+		ID:          "circle",
+		needsWheels: true,
+		re: regexp.MustCompile(`^` + politeLead +
+			`(?:(?:drive|go|move|walk|run)(?: in| around| in around)? ?(?:a|one|your) +(?:big +)?circle` +
+			`|do a(?: big)? circle|circle around(?: me)?|make a circle)[!.]*$` +
+			`|^fai un(?: big| grande)? cerchio|^girella(?: in cerchio)?|^vai in cerchio[!.]*$`),
+		intros: []string{
+			"Circle mode! Hold onto your shoes.",
+			"One full lap! This is my Olympic event.",
+		},
+		outros: []string{
+			"One lap, completed like a champion. Where is my medal?",
+			"Round and round we go! Who is dizzy? Not me. Liar.",
+		},
+		run: actCircle,
+	},
+	{
+		ID:          "race",
+		needsWheels: true,
+		re: regexp.MustCompile(`^` + politeLead +
+			`(?:(?:lets|let us|let's |we |want to |wanna )?race(?: you| me| her| him| to the (?:carpet|end|wall|door))?` +
+			`|ready set go|ready, set, go|racing car vroom+(?: vroom+)?)[!.]*$` +
+			`|^(?:fai la|giochiamo alla|alla) corsa|^partenza[!. e]*$|^vroom+(?: vroom+)?[!.]*$`),
+		intros: []string{
+			"Ready... steady... GO! Vroooom!",
+			"A RACE! You picked the fastest robot alive. Go!",
+		},
+		outros: []string{
+			"*panting in robot* Did I win? The judge must decide!",
+			"Photo finish! I am definitely winning this one.",
+		},
+		run: actRace,
+	},
+	{
 		ID: "high_five",
 		re: regexp.MustCompile(`^` + politeLead +
 			`(?:(?:can i (?:have|get) |can we (?:have|do) |gimme |give (?:me|us) (?:a )?|got a |do a |want a |share a ))?high[\s-]?fiv(?:e|es)(?: me)?[!.]*$` +
@@ -351,13 +385,13 @@ func actHighFive(esn string, m *bodyMotion) bool {
 func actExplore(esn string, m *bodyMotion) bool {
 	turnMs := atoiDefault(env("GAME_TURN_MS", "1300"), 1300)
 	seq := []func(){
-		func() { burst(esn, 100, 100, 1300*time.Millisecond) },
+		func() { burst(esn, 100, 100, 2500*time.Millisecond) },
 		func() { turnDir(esn, turnMs, false) }, // peek left
 		func() { time.Sleep(600 * time.Millisecond) },
 		func() { turnDir(esn, turnMs, true) }, // back
-		func() { burst(esn, 100, 100, 1300*time.Millisecond) },
+		func() { burst(esn, 100, 100, 2500*time.Millisecond) },
 		func() { turnDir(esn, 2*turnMs, true) }, // spin around: survey
-		func() { burst(esn, 100, 100, 1300*time.Millisecond) },
+		func() { burst(esn, 100, 100, 2500*time.Millisecond) },
 	}
 	for _, step := range seq {
 		if !m.cont() {
@@ -390,6 +424,33 @@ func actDance(esn string, m *bodyMotion) bool {
 	turnInPlace(esn, turnMs)
 	turnInPlace(esn, turnMs)
 	return m.cont()
+}
+
+// driveSustain holds one wheel command for up to ms, checking for abort
+// every quarter second - the wheels stay SMOOTH (one command, one stop),
+// unlike slicing burst(). Always stops, even on abort.
+func driveSustain(esn string, lw, rw, ms int, m *bodyMotion) bool {
+	_ = wheels(esn, lw, rw)
+	for waited := 0; waited < ms && m.cont(); waited += 250 {
+		time.Sleep(250 * time.Millisecond)
+	}
+	_ = wheels(esn, 0, 0)
+	time.Sleep(200 * time.Millisecond) // settle
+	return m.cont()
+}
+
+// actCircle: one long arc. l=110/r=55 sweeps roughly one lap every ~8 s
+// on this robot (CIRCLE_MS default 7000 = a big visible loop, not a hop).
+func actCircle(esn string, m *bodyMotion) bool {
+	ms := atoiDefault(env("CIRCLE_MS", "7000"), 7000)
+	return driveSustain(esn, 110, 55, ms, m)
+}
+
+// actRace: full-bore straight sprint (RACE_MS default 5000 ~ 50 cm).
+// The opponent is whoever dares; the verdict is legally Maya's.
+func actRace(esn string, m *bodyMotion) bool {
+	ms := atoiDefault(env("RACE_MS", "5000"), 5000)
+	return driveSustain(esn, 110, 110, ms, m)
 }
 
 func actSpin(esn string, m *bodyMotion) bool {
@@ -452,11 +513,9 @@ func actNod(esn string, m *bodyMotion) bool {
 }
 
 func actComeHere(esn string, m *bodyMotion) bool {
-	for i := 0; i < 2 && m.cont(); i++ {
-		burst(esn, 110, 110, 1200*time.Millisecond)
-		time.Sleep(250 * time.Millisecond)
-	}
-	return m.cont()
+	// one smooth ~33 cm approach; firmware obstacle handling owns the "she
+	// is closer than 33 cm" case (it stops him long before we do).
+	return driveSustain(esn, 110, 110, 3000, m)
 }
 
 // ---------- head/lift speed endpoints ----------

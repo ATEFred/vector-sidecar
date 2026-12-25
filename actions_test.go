@@ -45,6 +45,20 @@ func TestMatchAction(t *testing.T) {
 		"dai il cinque":                        "high_five",
 		"fammi un cinque":                      "high_five",
 		"batti il cinque":                      "high_five",
+		"drive in a circle":                    "circle",
+		"can you do a big circle":              "circle",
+		"circle around":                        "circle",
+		"hey vector go in a circle":            "circle",
+		"fai un cerchio":                       "circle",
+		"girella":                              "circle",
+		"vai in cerchio":                       "circle",
+		"race":                                 "race",
+		"let's race":                           "race",
+		"race you":                             "race",
+		"ready set go":                         "race",
+		"vroom vroom":                          "race",
+		"fai la corsa":                         "race",
+		"partenza":                             "race",
 	}
 	misses := []string{
 		"tell me about space exploration",
@@ -59,6 +73,9 @@ func TestMatchAction(t *testing.T) {
 		"what did you explore today", // past tense chat: not a command
 		"stop",                       // stop is only a stop WHILE busy (separate regex)
 		"hey vector",
+		"race cars are fast", // chatter about racing, not a start gun
+		"what is a circle",
+		"the earth goes in a circle around the sun",
 	}
 	for phrase, want := range hits {
 		a := matchAction(phrase)

@@ -66,20 +66,21 @@ type motorPlan struct {
 }
 
 const motorSysPrompt = `You are the motor planner of Vector, a small wheeled toy robot. His body:
-- two drive wheels: {"a":"drive","l":-110..110,"r":-110..110,"ms":100..1500} speed in mm/s for milliseconds; both positive = forward, equal and opposite = spin in place
+- two drive wheels: {"a":"drive","l":-110..110,"r":-110..110,"ms":100..5000} speed in mm/s for milliseconds; both positive = forward, equal and opposite = spin in place, l!=r = smooth arc (e.g. l:110 r:55 circles gently)
 - a lift arm (NOT a human arm): {"a":"lift","s":-1|0|1,"ms":100..2500} -1 down, 1 up, 0 stop
 - a head that only pitches: {"a":"head","s":-1|0|1,"ms":100..2000}
-- {"a":"wait","ms":100..1500} to pause
+- {"a":"wait","ms":100..3000} to pause
+A long request deserves a long drive: crossing the room is about 4000-5000 ms at full speed, one circle is one long curved drive, NOT eight tiny ones.
 Reply with EXACTLY one JSON object, no markdown, no prose:
 {"say":"<max 12 words, playful tiny-robot voice, same language as the request>","done":"<max 8 words said after finishing, or empty string>","actions":[...]}
 Max 8 actions. If the request is impossible for a wheeled robot with a small lift (jump, backflip, walk, grab, pick up, climb): {"say":"<short witty in-character decline>","done":"","actions":[]}.`
 
 // motorMs caps, per action type - trust nothing the model returns.
 var motorMs = map[string][2]int{
-	"drive": {100, 1500},
+	"drive": {100, 5000},
 	"lift":  {100, 2500},
 	"head":  {100, 2000},
-	"wait":  {100, 1500},
+	"wait":  {100, 3000},
 }
 
 const (

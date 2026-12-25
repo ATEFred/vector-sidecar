@@ -19,7 +19,13 @@ const (
 	// drove silently nowhere once (live 2026-12-25: "zoomies" served,
 	// wheels never turned). Never command an unproven speed.
 	maxWheelMMps = 110
-	maxBurst     = 1500 * time.Millisecond
+	// maxBurst was 1500ms until Maya filed a formal complaint ("he moves
+	// 10cm and stops") - and she was right: 1.5 s at 110 mm/s is a shuffle,
+	// and the clamp silently amputated even the tuned 3500 ms hide-seek
+	// glide. Firmware DriveWheels is duration-free; the always-stop design
+	// (burst -> wheels 0) is the real safety, not the sleep length.
+	// Fred's ruling 2026-12-25: she is a big girl. Eight seconds of robot.
+	maxBurst = 8000 * time.Millisecond
 )
 
 // dockedNow reports whether he is sitting on his charger, where the

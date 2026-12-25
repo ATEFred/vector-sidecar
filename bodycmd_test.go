@@ -66,7 +66,7 @@ func TestSanitizeMotorPlan(t *testing.T) {
 	if len(p.Actions) != 3 {
 		t.Fatalf("unknown action must be dropped, got %+v", p.Actions)
 	}
-	if p.Actions[0].L != 110 || p.Actions[0].R != -110 || p.Actions[0].Ms != 1500 {
+	if p.Actions[0].L != 110 || p.Actions[0].R != -110 || p.Actions[0].Ms != 5000 {
 		t.Errorf("drive not clamped: %+v", p.Actions[0])
 	}
 	if p.Actions[1].S != 1 || p.Actions[1].Ms != 2500 {
