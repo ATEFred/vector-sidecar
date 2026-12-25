@@ -214,7 +214,9 @@ func runHideSeek(esn string) {
 	// SayText can otherwise be silently swallowed.
 	_ = wake(esn, base)
 	time.Sleep(2 * time.Second) // fire()'s proven gap; 800ms collided with the wake window
-	sayHolding(esn, "Hide and seek! Okay "+who+", cover your eyes. I am counting!")
+	// The chat-path reply already announced the game (the firmware needs a
+	// content answer); console starts miss that one sentence - fine, the
+	// countdown is unmistakable anyway.
 	// A REAL countdown: spoken numbers, ~18 s of hiding time. Each line
 	// re-assumes control on its own, so even if wire-pod snatches it
 	// between numbers the next one lands.

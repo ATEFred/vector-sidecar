@@ -160,20 +160,22 @@ func main() {
 						if err := StartHideSeek(); err == nil {
 							chain.note(userText) // real speech: chain resets
 							log.Printf("game: voice start via chat path (%q)", truncateStr(userText, 48))
-							servePureSilence(w, raw) // the game announces itself
+							// Answer with a sentence (empty = firmware error
+							// speech); the runner counts once control is ours.
+							serveLine(w, raw, "Hide-and-seek! Okay, cover your eyes already!")
 							return
 						}
 					case hsBusy() && reGameVoiceStop.MatchString(userText):
 						StopGame()
 						chain.note(userText)
 						log.Printf("game: voice stop via chat path (%q)", truncateStr(userText, 48))
-						servePureSilence(w, raw) // the game says its own goodbye
+						serveLine(w, raw, "Okay, game stopped! Good hiding though.")
 						return
 					case bodyBusy() && reActionStop.MatchString(userText):
 						StopAction()
 						chain.note(userText)
 						log.Printf("action: stopped by voice (%q)", truncateStr(userText, 48))
-						serveAnswer(w, raw, "Okay, phew! Stopped. Just say the word.")
+						serveLine(w, raw, "Okay, phew! Stopped. Just say the word.")
 						return
 					case bodyBusy() && matchAction(userText) != nil:
 						// A stunt while mid-stunt: never let the model
@@ -181,24 +183,27 @@ func main() {
 						// and hold. (Live bug: "lift your arms" arrived 24 s
 						// into the explore run and fell through to the LLM.)
 						chain.note(userText)
-						serveAnswer(w, raw, "Hold on, I am right in the middle of a thing! Say stop and I am all yours.")
+						serveLine(w, raw, "Hold on, I am right in the middle of a thing! Say stop and I am all yours.")
 						return
 					case hsBusy() && matchAction(userText) != nil:
 						chain.note(userText)
-						serveAnswer(w, raw, "Shhh! Hide-and-seek! I will do it right after, promise.")
+						serveLine(w, raw, "Shhh! Hide-and-seek! I will do it right after, promise.")
 						return
 					case faceBusy() && matchAction(userText) != nil:
 						chain.note(userText)
-						serveAnswer(w, raw, "Eyes on the camera first - I am learning somebody's face! Arms after.")
+						serveLine(w, raw, "Eyes on the camera first - I am learning somebody's face! Arms after.")
 						return
 					case !bodyBusy() && !hsBusy() && !faceBusy():
 						// body commands: the model can only TALK about arms
 						// and exploring - the stunt script can actually do it.
 						if a := matchAction(userText); a != nil {
-							if err := StartAction(a); err == nil {
+							intro := pickLine(a.intros)
+							if err := StartAction(a, intro, false); err == nil {
 								chain.note(userText)
 								log.Printf("action: %s via chat path (%q)", a.ID, truncateStr(userText, 48))
-								servePureSilence(w, raw) // the stunt announces itself
+								serveLine(w, raw, intro) // spoken by the
+								// conversation channel; the runner saves its
+								// voice for the outro and the motors.
 								return
 							}
 						}

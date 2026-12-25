@@ -24,7 +24,7 @@ import (
 
 // politeLead swallows "hey vector can you please..." preambles. The bare
 // name counts too: the mic often transcribes just "vector ...".
-const politeLead = `(?:(?:hey )?vector[,!]? |ok(?:ay)?[,!]? |please[,!]? |can you[,!]? |could you[,!]? |will you[,!]? |go ahead and |now[,!]? |let'?s )*`
+const politeLead = `(?:(?:hey )?vector[,!]? |ok(?:ay)?[,!]? |please[,!]? |can you[,!]? |could you[,!]? |will you[,!]? |go ahead and |now[,!]? |let'?s |that |and |so )*`
 
 type bodyAction struct {
 	ID     string
@@ -193,8 +193,10 @@ func (m *bodyMotion) cont() bool {
 	}
 }
 
-// StartAction kicks off a stunt in the background.
-func StartAction(a *bodyAction) error {
+// StartAction kicks off a stunt in the background. intro is the sentence
+// somebody already heard (chat path) or will hear from us (console path,
+// speakIntro=true).
+func StartAction(a *bodyAction, intro string, speakIntro bool) error {
 	motion.mu.Lock()
 	defer motion.mu.Unlock()
 	if motion.busy {
@@ -202,11 +204,11 @@ func StartAction(a *bodyAction) error {
 	}
 	motion.busy = true
 	motion.stop = make(chan struct{})
-	go motion.run(a)
+	go motion.run(a, intro, speakIntro)
 	return nil
 }
 
-func (m *bodyMotion) run(a *bodyAction) {
+func (m *bodyMotion) run(a *bodyAction, intro string, speakIntro bool) {
 	defer func() {
 		m.mu.Lock()
 		m.busy = false
@@ -218,17 +220,21 @@ func (m *bodyMotion) run(a *bodyAction) {
 		return
 	}
 	base := env("WIREPOD_URL", "http://wire-pod:8080")
+	if !speakIntro {
+		// The conversation channel is still speaking the intro: let it
+		// finish before grabbing control (grabbing cuts their speech).
+		time.Sleep(speechDuration(intro) + 400*time.Millisecond)
+	}
 	if err := behaviorControl(esn, base); err != nil {
 		log.Printf("action %s: behavior control refused: %v", a.ID, err)
 		return
 	}
-	// 2.0.1 renders SDK speech only while we hold control: speak, move,
-	// sign off - then hand him back to his normal brain.
+	// 2.0.1 renders SDK speech only while we hold control.
 	defer releaseControl(esn, base)
-
-	intro := pickLine(a.intros)
-	speakHold(esn, base, intro)
-	chain.spoke(intro)
+	if speakIntro && m.cont() {
+		speakHold(esn, base, intro)
+		chain.spoke(intro)
+	}
 	if !m.cont() {
 		return
 	}

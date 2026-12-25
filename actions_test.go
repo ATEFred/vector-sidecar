@@ -8,6 +8,8 @@ func TestMatchAction(t *testing.T) {
 		"explore the room":                     "explore",
 		"go and explore around":                "explore",
 		"hey vector can you please go explore": "explore",
+		"that go explore":                      "explore", // transcribed noise lead
+		"and dance":                            "dance",
 		"esplora":                              "explore",
 		"fai un giro":                          "explore",
 		"lift your arms":                       "arms",

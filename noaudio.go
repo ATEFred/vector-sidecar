@@ -98,17 +98,34 @@ func serveSilent(w http.ResponseWriter, raw []byte) {
 // mic: used when something else (the game) takes over the robot's voice.
 func servePureSilence(w http.ResponseWriter, raw []byte) { serveAnswer(w, raw, "") }
 
+// serveLine answers an intercepted turn with ONE spoken sentence and NO
+// mic re-arm. Wire-pod's StreamingKGSim treats a zero-content reply as an
+// LLM failure and says "There was an error getting data from the L.L.M."
+// (proven live on stunt/game starts) - so intercepted turns must always
+// carry a real sentence; the stunt's own voice is reserved for its outro.
+func serveLine(w http.ResponseWriter, raw []byte, text string) {
+	if text == "" {
+		text = "Beep. Okay."
+	}
+	chain.spoke(text)
+	writeAnswer(w, raw, text)
+}
+
 func serveAnswer(w http.ResponseWriter, raw []byte, text string) {
+	if text != "" {
+		text += " " + voiceRequestTag // invite a reply, then it's the kid's move
+		chain.spoke(text)
+	}
+	writeAnswer(w, raw, text)
+}
+
+func writeAnswer(w http.ResponseWriter, raw []byte, text string) {
 	stream := true
 	var body map[string]any
 	if json.Unmarshal(raw, &body) == nil {
 		if s, ok := body["stream"].(bool); ok {
 			stream = s
 		}
-	}
-	if text != "" {
-		text += " " + voiceRequestTag // invite a reply, then it's the kid's move
-		chain.spoke(text)
 	}
 	if !stream {
 		resp := map[string]any{

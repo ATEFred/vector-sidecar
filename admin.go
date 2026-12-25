@@ -171,7 +171,7 @@ func handleAction(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "a game or face lesson is running - stop it first", http.StatusConflict)
 			return
 		}
-		if err := StartAction(&bodyActions[i]); err != nil {
+		if err := StartAction(&bodyActions[i], pickLine(bodyActions[i].intros), true); err != nil {
 			http.Error(w, err.Error(), http.StatusConflict)
 			return
 		}
