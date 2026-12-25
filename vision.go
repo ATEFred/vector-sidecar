@@ -194,9 +194,15 @@ func parseScene(s string) scene {
 
 // askVLM sends the frame to the local vision-capable model.
 func (v *vision) askVLM(jpegBytes []byte, prompt string) (string, error) {
+	return v.askVLMMax(jpegBytes, prompt, 140)
+}
+
+// askVLMMax: the hide-and-seek glance wants ~30 tokens of JSON; decoding
+// an over-allocated 140 was pure standing-around-while-thinking.
+func (v *vision) askVLMMax(jpegBytes []byte, prompt string, maxTok int) (string, error) {
 	body := map[string]any{
 		"model":                env("MODEL", "Qwen3.8 Flash Next"),
-		"max_tokens":           140,
+		"max_tokens":           maxTok,
 		"temperature":          0.1,
 		"stream":               false,
 		"chat_template_kwargs": map[string]any{"enable_thinking": false},

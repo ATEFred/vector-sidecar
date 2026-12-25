@@ -126,7 +126,7 @@ func peekForChild() hideSight {
 		log.Printf("hide-seek: peek failed: %v", err)
 		return sight
 	}
-	txt, err := vis.askVLM(frame, hidePrompt)
+	txt, err := vis.askVLMMax(frame, hidePrompt, 70)
 	if err != nil {
 		log.Printf("hide-seek: VLM failed: %v", err)
 		return sight
@@ -227,6 +227,14 @@ func runHideSeek(esn string) {
 
 	maxScans := atoiDefault(env("GAME_MAX_SCANS", "6"), 6)
 	turnMs := atoiDefault(env("GAME_TURN_MS", "1300"), 1300) // 700 was far under 90 degrees
+	// Stops per circle: 3 (was 4) - each VLM glance is seconds of standing
+	// still, and 120-degree steps miss nothing a 90-degree scan would catch
+	// better. Turn duration scales with the angle.
+	looks := atoiDefault(env("GAME_LOOKS", "3"), 3)
+	if looks < 2 {
+		looks = 2
+	}
+	hopMs := turnMs * 4 / looks
 	deadline := time.Now().Add(time.Duration(atoiDefault(env("GAME_MAX_SECONDS", "240"), 240)) * time.Second)
 	for scan := 1; scan <= maxScans; scan++ {
 		if hs.aborted() {
@@ -240,18 +248,21 @@ func runHideSeek(esn string) {
 		hs.setStatus(fmt.Sprintf("searching (round %d)", scan))
 		tallOneTeased := false
 
-		// full circle: 4 look directions
+		// full circle: `looks` look directions
 		found := false
-		for look := 0; look < 4 && !hs.aborted(); look++ {
+		for look := 0; look < looks && !hs.aborted(); look++ {
 			sight := peekForChild()
 			if sight.Child {
-				// face her, then creep closer
+				// face her, then close the gap - two real strides, not a
+				// shy 6 cm nudge that never reaches anyone across a room
 				if sight.Side == "left" {
 					burst(esn, -50, 50, 500*time.Millisecond)
 				} else if sight.Side == "right" {
 					burst(esn, 50, -50, 500*time.Millisecond)
 				}
-				burst(esn, 90, 90, 700*time.Millisecond) // gentle approach
+				for stride := 0; stride < 2 && !hs.aborted(); stride++ {
+					burst(esn, 95, 95, 1000*time.Millisecond) // ~9 cm each
+				}
 				if peekForChild().Child {
 					found = true
 					break
@@ -261,7 +272,7 @@ func runHideSeek(esn string) {
 				tallOneTeased = true
 				sayHolding(esn, "I see you, tall one! But I am looking for the little one!")
 			}
-			turnInPlace(esn, turnMs) // ~90 degrees, tune via GAME_TURN_MS
+			turnInPlace(esn, hopMs) // one slice of the circle
 		}
 
 		if found {
@@ -275,10 +286,11 @@ func runHideSeek(esn string) {
 			return
 		}
 
-		// Not this circle: WALK to a fresh lookout like a real seeker -
-		// drive forward, swing to a new heading, grumble for atmosphere.
-		// (Raw wheels: this game is meant for flat floor with grown-ups
-		// watching; bursts are short and slow.)
+		// Not this circle: WALK to a fresh lookout like a real seeker.
+		// One burst is clamped to 1.5 s (~15 cm), which was a laughable
+		// shuffle - a real seeker crosses the room. So: a chain of bursts
+		// with settle in between, abort-checked between strides; cliff and
+		// obstacle handling stay with the firmware.
 		if hs.aborted() {
 			continue
 		}
@@ -290,8 +302,13 @@ func runHideSeek(esn string) {
 		default:
 			sayHolding(esn, "I know she is close... beep boop...")
 		}
-		burst(esn, 105, 105, 1400*time.Millisecond) // ~15 cm forward
-		turnInPlace(esn, 550)                       // new heading
+		strides := atoiDefault(env("GAME_REPOSITION_BURSTS", "4"), 4)
+		for s := 0; s < strides && !hs.aborted(); s++ {
+			burst(esn, 110, 110, 1400*time.Millisecond) // ~15 cm each, ~60 cm total
+		}
+		if !hs.aborted() {
+			turnInPlace(esn, 550) // new heading
+		}
 	}
 	sayHolding(esn, "You win, "+who+"! You are too good at hiding!")
 }
