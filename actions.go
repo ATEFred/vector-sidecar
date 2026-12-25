@@ -135,7 +135,8 @@ var bodyActions = []bodyAction{
 		ID:          "race",
 		needsWheels: true,
 		re: regexp.MustCompile(`^` + politeLead +
-			`(?:(?:lets|let us|let's |we |want to |wanna )?race(?: you| me| her| him| to the (?:carpet|end|wall|door))?` +
+			`(?:(?:lets|let us|let's |we |want to |wanna |can we |could we )?race(?: you| me| her| him| with [a-z' ]+| to the (?:carpet|end|wall|door|kitchen|bedroom))?` +
+			`|race as fast as (?:you|u) can(?:[,. ]+(?:and )?(?:move|go|drive)? ?(?:forwards?|forward|ahead))?` +
 			`|ready set go|ready, set, go|racing car vroom+(?: vroom+)?)[!.]*$` +
 			`|^(?:fai la|giochiamo alla|alla) corsa|^partenza[!. e]*$|^vroom+(?: vroom+)?[!.]*$`),
 		intros: []string{
@@ -426,13 +427,18 @@ func actDance(esn string, m *bodyMotion) bool {
 	return m.cont()
 }
 
-// driveSustain holds one wheel command for up to ms, checking for abort
-// every quarter second - the wheels stay SMOOTH (one command, one stop),
-// unlike slicing burst(). Always stops, even on abort.
+// driveSustain holds one wheel command for up to ms. The firmware has a
+// wheel watchdog: autonomous behavior reclaims the wheels ~1 s after a
+// single DriveWheels command (proven live 2026-12-25: a 7 s held arc
+// "wiggled" for about a second and quit; every burst that ever worked
+// was <=1500ms). So we KEEP THE COMMAND HOT - re-issuing every 300 ms -
+// checking for abort each round, and ALWAYS ending on an explicit stop.
 func driveSustain(esn string, lw, rw, ms int, m *bodyMotion) bool {
-	_ = wheels(esn, lw, rw)
-	for waited := 0; waited < ms && m.cont(); waited += 250 {
-		time.Sleep(250 * time.Millisecond)
+	for waited := 0; waited < ms && m.cont(); waited += 300 {
+		if err := wheels(esn, lw, rw); err != nil {
+			break // dead endpoint: stop now, don't coast
+		}
+		time.Sleep(300 * time.Millisecond)
 	}
 	_ = wheels(esn, 0, 0)
 	time.Sleep(200 * time.Millisecond) // settle
@@ -447,10 +453,12 @@ func actCircle(esn string, m *bodyMotion) bool {
 }
 
 // actRace: full-bore straight sprint (RACE_MS default 5000 ~ 50 cm).
-// The opponent is whoever dares; the verdict is legally Maya's.
+// RACE_MMPS is the speed-ladder dial (proven floor 110; 190 = supervised
+// test 2026-12-25). The opponent is whoever dares; the verdict is Maya's.
 func actRace(esn string, m *bodyMotion) bool {
 	ms := atoiDefault(env("RACE_MS", "5000"), 5000)
-	return driveSustain(esn, 110, 110, ms, m)
+	mps := atoiDefault(env("RACE_MMPS", "110"), 110)
+	return driveSustain(esn, mps, mps, ms, m)
 }
 
 func actSpin(esn string, m *bodyMotion) bool {

@@ -30,7 +30,7 @@ import (
 // latency); this is the catch-all behind it.
 
 var reBodyCmd = regexp.MustCompile(`^` + politeLead +
-	`(?:mov(?:e|ing)|roll|drive|run|rush(?:es)?|hurried?|hurry|creep|zoom|speed up|scoot|go|back up|spin|twirl|rotat\w+|turn|advanc\w+|approach|chase|follow|catch|come (?:here|over|to)|shak\w+|wiggle|bounc\w+|hop|jump|nod|wave|part(?:y|ie)|lift|rais\w+|lower|stretch|flex|look (?:up|down|left|right|around)|tilt|muov[ia]\w*|muoviti|vai|vada|corri|scatt\w+|gir(?:e|ati|a)|rovolt\w+|rotol\w+|cammin\w+|alz\w+|abbass\w+|sal[tt]\w*|ball[ae]\w*)\b`)
+	`(?:mov(?:e|ing)|roll|drive|run|rush(?:es)?|race|racing|vroom+|hurried?|hurry|creep|zoom|speed up|scoot|go|back up|spin|twirl|rotat\w+|turn|advanc\w+|approach|chase|follow|catch|come (?:here|over|to)|shak\w+|wiggle|bounc\w+|hop|jump|nod|wave|part(?:y|ie)|lift|rais\w+|lower|stretch|flex|look (?:up|down|left|right|around)|tilt|muov[ia]\w*|muoviti|vai|vada|corri|scatt\w+|gir(?:e|ati|a)|rovolt\w+|rotol\w+|cammin\w+|alz\w+|abbass\w+|sal[tt]\w*|ball[ae]\w*)\b`)
 
 // reCmdIdiom: phrases that merely wear a motion verb ("go on!", "come
 // on") - checked against the remainder after the polite lead, so
@@ -66,11 +66,12 @@ type motorPlan struct {
 }
 
 const motorSysPrompt = `You are the motor planner of Vector, a small wheeled toy robot. His body:
-- two drive wheels: {"a":"drive","l":-110..110,"r":-110..110,"ms":100..5000} speed in mm/s for milliseconds; both positive = forward, equal and opposite = spin in place, l!=r = smooth arc (e.g. l:110 r:55 circles gently)
+- two drive wheels: {"a":"drive","l":-190..190,"r":-190..190,"ms":100..5000} speed in mm/s for milliseconds (~110 = brisk walk, up to 190 only when speed IS the point: race, zoom, hurry); both positive = forward, equal and opposite = spin in place, l!=r = smooth arc (e.g. l:110 r:55 circles gently)
 - a lift arm (NOT a human arm): {"a":"lift","s":-1|0|1,"ms":100..2500} -1 down, 1 up, 0 stop
 - a head that only pitches: {"a":"head","s":-1|0|1,"ms":100..2000}
 - {"a":"wait","ms":100..3000} to pause
-A long request deserves a long drive: crossing the room is about 4000-5000 ms at full speed, one circle is one long curved drive, NOT eight tiny ones.
+- CANNED STUNTS (no other fields needed, use these for play verbs instead of hand-rolled wheels): {"a":"race"} full-throttle sprint, {"a":"circle"} one big visible loop, {"a":"spin"} rotate, {"a":"dance"}, {"a":"come_here"} approach, {"a":"explore"} roam-and-survey, {"a":"high_five"} lift-arm five
+A long request deserves a long drive: crossing the room is about 4000-5000 ms at full speed, one circle is a {"a":"circle"} or one long curved drive, NOT eight tiny ones.
 Reply with EXACTLY one JSON object, no markdown, no prose:
 {"say":"<max 12 words, playful tiny-robot voice, same language as the request>","done":"<max 8 words said after finishing, or empty string>","actions":[...]}
 Max 8 actions. If the request is impossible for a wheeled robot with a small lift (jump, backflip, walk, grab, pick up, climb): {"say":"<short witty in-character decline>","done":"","actions":[]}.`
@@ -86,7 +87,7 @@ var motorMs = map[string][2]int{
 const (
 	motorMaxSteps    = 12
 	motorMaxTotalMs  = 20000
-	motorSpeedLimit  = 110 // same ceiling motion.go proves on this robot
+	motorSpeedLimit  = 190 // matches motion.go's raised ladder ceiling
 	motorSayMaxRunes = 160
 )
 
@@ -100,6 +101,26 @@ func clampInt(v, lo, hi int) int {
 	return v
 }
 
+// llmStunts: the canned stunts the motor planner may invoke with a bare
+// {"a":"<id>"}, so Maya can phrase anything she likes ("race the other
+// robot, vroom!") and the LLM maps it onto the REAL stunt - the executor
+// calls the exact same run functions the regex fast-path uses, so intro
+// lines differ but physics never do. budget = conservative runtime
+// estimate charged against the plan's total-time budget.
+var llmStunts = map[string]struct {
+	run    func(string, *bodyMotion) bool
+	needsW bool
+	budget int
+}{
+	"race":      {actRace, true, 8000},
+	"circle":    {actCircle, true, 9000},
+	"spin":      {actSpin, true, 7000},
+	"dance":     {actDance, true, 7000},
+	"come_here": {actComeHere, true, 5000},
+	"explore":   {actExplore, true, 15000},
+	"high_five": {actHighFive, false, 8000},
+}
+
 // sanitizePlan enforces the schema the prompt only requests: unknown
 // actions dropped, values clamped, steps and total time capped, the
 // spoken line always usable (firmware treats an empty reply as failure).
@@ -110,6 +131,15 @@ func sanitizePlan(p *motorPlan) {
 	kept := p.Actions[:0]
 	total := 0
 	for _, s := range p.Actions {
+		if st, ok := llmStunts[s.A]; ok {
+			if total+st.budget > motorMaxTotalMs {
+				break
+			}
+			total += st.budget
+			s.Ms, s.L, s.R, s.S = 0, 0, 0, 0
+			kept = append(kept, s)
+			continue
+		}
 		lim, ok := motorMs[s.A]
 		if !ok {
 			continue
@@ -202,6 +232,12 @@ func motorAction(p *motorPlan) *bodyAction {
 			if !m.cont() {
 				return false
 			}
+			if st, ok := llmStunts[s.A]; ok {
+				if !st.run(esn, m) {
+					return false
+				}
+				continue
+			}
 			switch s.A {
 			case "drive":
 				burst(esn, s.L, s.R, time.Duration(s.Ms)*time.Millisecond)
@@ -225,6 +261,10 @@ func motorAction(p *motorPlan) *bodyAction {
 	}
 	for _, s := range p.Actions {
 		if s.A == "drive" {
+			a.needsWheels = true
+			break
+		}
+		if st, ok := llmStunts[s.A]; ok && st.needsW {
 			a.needsWheels = true
 			break
 		}

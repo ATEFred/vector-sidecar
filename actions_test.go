@@ -55,6 +55,8 @@ func TestMatchAction(t *testing.T) {
 		"race":                                 "race",
 		"let's race":                           "race",
 		"race you":                             "race",
+		"race with my other robot":             "race",
+		"can we race":                          "race",
 		"ready set go":                         "race",
 		"vroom vroom":                          "race",
 		"fai la corsa":                         "race",

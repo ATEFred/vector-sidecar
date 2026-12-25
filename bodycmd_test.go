@@ -20,6 +20,8 @@ func TestLooksPhysical(t *testing.T) {
 		"please spin",
 		"run as fast as possible",
 		"go ahead and spin in a circle",
+		"race as fast as you can. move forwards.",
+		"vroom vroom",
 	}
 	chatter := []string{
 		"how fast can you go",
@@ -55,6 +57,7 @@ func TestSanitizeMotorPlan(t *testing.T) {
 		Actions: []motorStep{
 			{"drive", 999, -999, 0, 9000},
 			{"teleport", 0, 0, 0, 500},
+			{"race", 999, 999, 5, 9999}, // bare stunt: fields zeroed, kept
 			{"lift", 0, 0, 7, 9000},
 			{"wait", 0, 0, 0, 40},
 		},
@@ -63,14 +66,17 @@ func TestSanitizeMotorPlan(t *testing.T) {
 	if strings.TrimSpace(p.Say) == "" {
 		t.Error("empty Say must get a fallback")
 	}
-	if len(p.Actions) != 3 {
-		t.Fatalf("unknown action must be dropped, got %+v", p.Actions)
+	if len(p.Actions) != 4 {
+		t.Fatalf("unknown action must be dropped, stunt kept, got %+v", p.Actions)
 	}
-	if p.Actions[0].L != 110 || p.Actions[0].R != -110 || p.Actions[0].Ms != 5000 {
+	if p.Actions[0].L != 190 || p.Actions[0].R != -190 || p.Actions[0].Ms != 5000 {
 		t.Errorf("drive not clamped: %+v", p.Actions[0])
 	}
-	if p.Actions[1].S != 1 || p.Actions[1].Ms != 2500 {
-		t.Errorf("lift not clamped: %+v", p.Actions[1])
+	if p.Actions[1].A != "race" || p.Actions[1].Ms != 0 || p.Actions[1].L != 0 {
+		t.Errorf("stunt step mangled: %+v", p.Actions[1])
+	}
+	if p.Actions[2].S != 1 || p.Actions[2].Ms != 2500 {
+		t.Errorf("lift not clamped: %+v", p.Actions[2])
 	}
 	// time budget: lifts at max 2500 each - total must stop at 20000 ms.
 	wall := &motorPlan{Say: "go", Actions: make([]motorStep, 0)}

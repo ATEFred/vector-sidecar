@@ -15,10 +15,11 @@ import (
 
 // conservative limits: this thing plays next to a 6-year-old
 const (
-	// 110 mm/s is PROVEN to move this robot (hide-and-seek bursts); 120
-	// drove silently nowhere once (live 2026-12-25: "zoomies" served,
-	// wheels never turned). Never command an unproven speed.
-	maxWheelMMps = 110
+	// 110 mm/s was the only PROVEN speed until 2026-12-25 evening: Fred
+	// ran a supervised speed-ladder test toward 190 (race stunt, eyes on).
+	// Raise-only ceiling; stunts keep their own sane defaults. Never
+	// command an unproven speed UNLESS A HUMAN IS WATCHING THIS VERY RACE.
+	maxWheelMMps = 190
 	// maxBurst was 1500ms until Maya filed a formal complaint ("he moves
 	// 10cm and stops") - and she was right: 1.5 s at 110 mm/s is a shuffle,
 	// and the clamp silently amputated even the tuned 3500 ms hide-seek
@@ -58,13 +59,19 @@ func wheels(esn string, lw, rw int) error {
 	return nil
 }
 
-// burst drives for d (capped), then always stops.
+// burst drives for d (capped), then always stops. Keep-alive inside:
+// the firmware watchdog reclaims idle wheels ~1 s after one command, so
+// the velocity is re-issued every 300 ms (see driveSustain in actions.go).
 func burst(esn string, lw, rw int, d time.Duration) {
 	if d > maxBurst {
 		d = maxBurst
 	}
-	_ = wheels(esn, lw, rw)
-	time.Sleep(d)
+	for waited := int64(0); waited < d.Milliseconds(); waited += 300 {
+		if err := wheels(esn, lw, rw); err != nil {
+			break
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
 	_ = wheels(esn, 0, 0)
 	time.Sleep(200 * time.Millisecond) // settle
 }
