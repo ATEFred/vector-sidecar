@@ -108,6 +108,22 @@ var bodyActions = []bodyAction{
 		run:    actSpin,
 	},
 	{
+		ID: "high_five",
+		re: regexp.MustCompile(`^` + politeLead +
+			`(?:(?:can i (?:have|get) |can we (?:have|do) |gimme |give (?:me|us) (?:a )?|got a |do a |want a |share a ))?high[\s-]?fiv(?:e|es)(?: me)?[!.]*$` +
+			`|^` + politeLead + `(?:dai(?: mi)?|dammi|fammi|fai(?: mi)?|batti(?: mi)?|batte(?: mi)?) +(?:il |un )?cinque[!.]*$` +
+			`|^` + politeLead + `(?:give|slap|show) me five[!.]*$`),
+		intros: []string{
+			"High five! Getting my arm up there... hold your hand out!",
+			"A high five! Best reason to stretch the lift.",
+		},
+		outros: []string{
+			"*slaps your palm with a lift arm* Boop! Best five ever.",
+			"Five! Technically one, but the gesture counts.",
+		},
+		run: actHighFive,
+	},
+	{
 		ID: "look_up",
 		re: regexp.MustCompile(`^` + politeLead +
 			`look up(?: at the (?:ceiling|sky|lights)?)?[!.]*$`),
@@ -297,6 +313,23 @@ func actArms(esn string, m *bodyMotion) bool {
 	time.Sleep(700 * time.Millisecond)
 	liftSpeed(esn, 0)
 	return true
+}
+
+func actHighFive(esn string, m *bodyMotion) bool {
+	// No hand - the lift IS the arm. Full stretch up, hold the five open
+	// for five seconds (abort-checked in half-second slices so "stop!"
+	// works even mid-hold), then stow. Lowers even when interrupted:
+	// the arm never stays parked in the air.
+	liftSpeed(esn, 1)
+	time.Sleep(1200 * time.Millisecond)
+	liftSpeed(esn, 0)
+	for i := 0; i < 10 && m.cont(); i++ {
+		time.Sleep(500 * time.Millisecond)
+	}
+	liftSpeed(esn, -1)
+	time.Sleep(900 * time.Millisecond)
+	liftSpeed(esn, 0)
+	return m.cont()
 }
 
 func actExplore(esn string, m *bodyMotion) bool {

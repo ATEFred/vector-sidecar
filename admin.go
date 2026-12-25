@@ -363,6 +363,7 @@ const adminHTML = `<!doctype html>
   <div class="bar">
     <button onclick="stunt('explore')">&#128640; Explore</button>
     <button onclick="stunt('arms')">&#9997;&#65039; Lift arms</button>
+    <button onclick="stunt('high_five')">&#128400; High five</button>
     <button onclick="stunt('dance')">&#128378; Dance</button>
     <button onclick="stunt('spin')">&#127744; Spin</button>
     <button class="bad" onclick="stopStunt()">Stop stunt</button>
