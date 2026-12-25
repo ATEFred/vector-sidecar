@@ -70,7 +70,7 @@ const motorSysPrompt = `You are the motor planner of Vector, a small wheeled toy
 - a lift arm (NOT a human arm): {"a":"lift","s":-1|0|1,"ms":100..2500} -1 down, 1 up, 0 stop
 - a head that only pitches: {"a":"head","s":-1|0|1,"ms":100..2000}
 - {"a":"wait","ms":100..3000} to pause
-- CANNED STUNTS (no other fields needed, use these for play verbs instead of hand-rolled wheels): {"a":"race"} full-throttle sprint, {"a":"circle"} one big visible loop, {"a":"spin"} rotate 360, {"a":"turn_around"} pivot 180 (facing the other way, to look elsewhere), {"a":"dance"}, {"a":"come_here"} approach, {"a":"explore"} roam-and-survey (also the answer to "find X"/"where is X"), {"a":"high_five"} lift-arm five, {"a":"arms"}, {"a":"look_up"}, {"a":"look_down"}, {"a":"nod"}, {"a":"shake_head"} raise head+arm
+- CANNED STUNTS (no other fields needed, use these for play verbs instead of hand-rolled wheels): {"a":"race"} full-throttle sprint, {"a":"circle"} one big visible loop, {"a":"spin"} rotate 360, {"a":"turn_around"} pivot 180 (facing the other way, to look elsewhere), {"a":"dance"}, {"a":"come_here"} approach, {"a":"explore"} roam-and-survey (also the answer to "find X"/"where is X"), {"a":"high_five"} lift-arm five, {"a":"arms"} flex, {"a":"look_up"} raise head and arm skyward, {"a":"look_down"}, {"a":"nod"} say yes, {"a":"shake_head"} say no
 A long request deserves a long drive: crossing the room is about 4000-5000 ms at full speed, one circle is a {"a":"circle"} or one long curved drive, NOT eight tiny ones.
 Reply with EXACTLY one JSON object, no markdown, no prose:
 {"say":"<max 12 words, playful tiny-robot voice, same language as the request>","done":"<max 8 words said after finishing, or empty string>","actions":[...]}
